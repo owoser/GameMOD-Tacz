@@ -33,7 +33,11 @@ public:
     // clears any temporary gear, restores original inventory, and teleports to global lobby.
     bool recoverIfActiveOnJoin(Player& player, GlobalLobbyConfig const& lobby);
 
+    // An unreadable database is treated as a pending recovery, so admission fails closed.
     [[nodiscard]] bool hasActiveSnapshot(std::string_view uuid) const;
+    [[nodiscard]] bool hasActiveSnapshotFor(
+        std::string_view uuid, std::string_view contextType, std::string_view roomId, std::string& outError
+    ) const;
 
     static void     clearPlayerInventory(Player& player);
     static void     healAndFeed(Player& player);

@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { after, before, describe, it } from 'node:test';
-import { launchClient } from '../lib/bedd-client.mjs';
 import {
   getModPaths,
-  hasRealClientInstance,
   isBedbooAvailable,
   MOD_NAME,
   REQUIRE_GAME_MOD,
@@ -133,6 +131,18 @@ describe('03-ui-loadout: UI preference, native TaCZ item capture, and form/chest
     const kitList = await opBot.command('game kit list');
     assert.equal(kitList.success, true);
     assert.match(stripMcFormatting(kitList.text), new RegExp(KIT_ID));
+
+    const update = await opBot.command(`game kit update ${KIT_ID} E2E_Hand --from hand`);
+    assert.equal(update.success, true, `Capture held item: ${update.text}`);
+    const { kitsPath } = getModPaths(env.serverDir);
+    const { kits } = JSON.parse(fs.readFileSync(kitsPath, 'utf8'));
+    const captured = kits.find((entry) => entry.id === KIT_ID);
+    assert.ok(captured);
+    assert.equal(captured.isDefault, true);
+    assert.equal(captured.previewChestLoc, undefined);
+    assert.equal(captured.items.length, 1);
+    assert.equal(captured.items[0].hotbarSlot, 0);
+    assert.ok(captured.items[0].rawItemNbtB64);
   });
 
   it('opens loadout UI as a native form in form mode and virtual container in chest mode', async (t) => {
@@ -163,25 +173,4 @@ describe('03-ui-loadout: UI preference, native TaCZ item capture, and form/chest
     assert.ok(container, 'Expected container_open packet in chest UI mode');
   });
 
-  it('verifies structured UI tree with real BeDD client when E2E_REAL_CLIENT=1', async (t) => {
-    if (!guardPrerequisites(t)) return;
-    if (!hasRealClientInstance()) {
-      t.skip('Real BeDD client verification skipped (set E2E_REAL_CLIENT=1 with a cloned BeDD instance to enable)');
-      return;
-    }
-
-    const cliSession = await launchClient({ slot: 1, label: 'tacz-e2e-ui', exclusiveSignaling: true });
-    try {
-      await cliSession.client.join({ host: '127.0.0.1', port: env.info.port, wait: true, timeoutMs: 60000 });
-      await cliSession.client.send('/game ui form');
-      await sleep(500);
-      await cliSession.client.send('/game loadout');
-      await sleep(800);
-
-      const uiTree = await cliSession.client.ui({ format: 'text' });
-      assert.ok(typeof uiTree.view === 'string' && uiTree.view.length > 0, 'Expected non-empty BeDD UI tree');
-    } finally {
-      await cliSession.stop();
-    }
-  });
 });

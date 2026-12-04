@@ -3,12 +3,34 @@
 #include "core/Config.h"
 #include "integration/HologramLibFacade.h"
 
+#include <array>
 #include <cmath>
+#include <utility>
 
 namespace gamemod_tacz {
 namespace {
 
 constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+
+struct RoleStyle {
+    PointRole role;
+    std::string_view label;
+    std::string_view color;
+    float r;
+    float g;
+    float b;
+};
+
+constexpr std::array kRoleStyles{
+    RoleStyle{PointRole::RedSpawn,     "红队出生点", "§c", 0.95f, 0.2f,  0.2f},
+    RoleStyle{PointRole::BlueSpawn,    "蓝队出生点", "§9", 0.2f,  0.45f, 1.0f},
+    RoleStyle{PointRole::NeutralSpawn, "中立出生点", "§a", 0.2f,  0.95f, 0.4f},
+    RoleStyle{PointRole::CaptureA,     "据点 A",     "§d", 0.95f, 0.3f,  0.95f},
+    RoleStyle{PointRole::CaptureB,     "据点 B",     "§5", 0.65f, 0.3f,  0.95f},
+    RoleStyle{PointRole::CaptureC,     "据点 C",     "§b", 0.3f,  0.85f, 1.0f},
+    RoleStyle{PointRole::BombSiteA,    "爆破点 A",   "§6", 1.0f,  0.55f, 0.1f},
+    RoleStyle{PointRole::BombSiteB,    "爆破点 B",   "§e", 1.0f,  0.85f, 0.15f},
+};
 
 void spawnPointMarker(
     std::string const&    opName,
@@ -77,14 +99,61 @@ void spawnPointMarker(
     }
 }
 
+void spawnBoundsOutline(
+    std::string const& opName, ArenaBounds bounds, std::vector<int64_t>& outShapes
+) {
+    auto& holo = HologramLibFacade::getInstance();
+    auto* shapes = holo.shapes();
+    if (!shapes) return;
+    bounds.normalize();
+    std::size_t const varyingAxes = (bounds.minX != bounds.maxX ? 1u : 0u) | (bounds.minY != bounds.maxY ? 2u : 0u)
+                                  | (bounds.minZ != bounds.maxZ ? 4u : 0u);
+    std::array<std::array<float, 3>, 8> vertices{};
+    for (std::size_t i = 0; i < vertices.size(); ++i) {
+        vertices[i] = {
+            i & 1 ? bounds.maxX : bounds.minX,
+            i & 2 ? bounds.maxY : bounds.minY,
+            i & 4 ? bounds.maxZ : bounds.minZ,
+        };
+    }
+    for (std::size_t i = 0; i < vertices.size(); ++i) {
+        if (i & ~varyingAxes) continue;
+        auto const& [x1, y1, z1] = vertices[i];
+        for (std::size_t axis : {1u, 2u, 4u}) {
+            if ((i & axis) || !(varyingAxes & axis)) continue; // Draw each nonzero edge once.
+            auto const& [x2, y2, z2] = vertices[i | axis];
+            int64_t const id = shapes->createLine(x1, y1, z1, x2, y2, z2);
+            if (id < 0) continue;
+            shapes->setDimension(id, bounds.dimension);
+            shapes->setColor(id, 0.2f, 0.9f, 0.85f, 0.7f);
+            shapes->drawToPlayer(id, opName);
+            holo.trackShape(id);
+            outShapes.push_back(id);
+        }
+    }
+}
+
 } // namespace
+
+std::string_view pointRoleLabel(PointRole role) noexcept {
+    if (role == PointRole::Gather) return "集结区";
+    for (auto const& style : kRoleStyles) {
+        if (style.role == role) return style.label;
+    }
+    return "未知点位";
+}
 
 SetupVisualizer& SetupVisualizer::getInstance() {
     static SetupVisualizer instance;
     return instance;
 }
 
-void SetupVisualizer::refresh(std::string const& opUuid, std::string const& opName, RoomConfig const& draft) {
+void SetupVisualizer::refresh(
+    std::string const& opUuid,
+    std::string const& opName,
+    RoomConfig const& draft,
+    std::optional<Location> const& pendingBoundsCorner
+) {
     clear(opUuid);
 
     if (!ConfigManager::getInstance().get().hologramLib.enableSetupVisuals) return;
@@ -106,67 +175,26 @@ void SetupVisualizer::refresh(std::string const& opUuid, std::string const& opNa
         );
     }
 
-    auto const& redSpawns = draft.getRolePoints(PointRole::RedSpawn);
-    for (size_t i = 0; i < redSpawns.size(); ++i) {
-        spawnPointMarker(
-            opName,
-            redSpawns[i],
-            "§c[红队出生点 #" + std::to_string(i + 1) + "]",
-            0.95f,
-            0.2f,
-            0.2f,
-            set.hologramIds,
-            set.shapeIds
-        );
-    }
-
-    auto const& blueSpawns = draft.getRolePoints(PointRole::BlueSpawn);
-    for (size_t i = 0; i < blueSpawns.size(); ++i) {
-        spawnPointMarker(
-            opName,
-            blueSpawns[i],
-            "§9[蓝队出生点 #" + std::to_string(i + 1) + "]",
-            0.2f,
-            0.45f,
-            1.0f,
-            set.hologramIds,
-            set.shapeIds
-        );
-    }
-
-    auto const& neutralSpawns = draft.getRolePoints(PointRole::NeutralSpawn);
-    for (size_t i = 0; i < neutralSpawns.size(); ++i) {
-        spawnPointMarker(
-            opName,
-            neutralSpawns[i],
-            "§a[中立出生点 #" + std::to_string(i + 1) + "]",
-            0.2f,
-            0.95f,
-            0.4f,
-            set.hologramIds,
-            set.shapeIds
-        );
-    }
-
-    if (draft.bounds.enabled) {
-        if (auto* shapes = holo.shapes()) {
-            int64_t const boundsId = shapes->createBox(
-                draft.bounds.minX,
-                draft.bounds.minY,
-                draft.bounds.minZ,
-                draft.bounds.maxX,
-                draft.bounds.maxY,
-                draft.bounds.maxZ
-            );
-            if (boundsId >= 0) {
-                shapes->setDimension(boundsId, draft.bounds.dimension);
-                shapes->setColor(boundsId, 0.2f, 0.9f, 0.85f, 0.7f);
-                shapes->drawToPlayer(boundsId, opName);
-                holo.trackShape(boundsId);
-                set.shapeIds.push_back(boundsId);
-            }
+    for (auto const& style : kRoleStyles) {
+        auto const& points = draft.getRolePoints(style.role);
+        bool const numbered = points.size() > 1 || style.role == PointRole::RedSpawn || style.role == PointRole::BlueSpawn
+                           || style.role == PointRole::NeutralSpawn;
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            std::string label(style.color);
+            label += '[';
+            label += style.label;
+            if (numbered) label += " #" + std::to_string(i + 1);
+            label += ']';
+            spawnPointMarker(opName, points[i], label, style.r, style.g, style.b, set.hologramIds, set.shapeIds);
         }
     }
+
+    if (pendingBoundsCorner) {
+        spawnPointMarker(
+            opName, *pendingBoundsCorner, "§6[战场边界角点 1]", 1.0f, 0.55f, 0.1f, set.hologramIds, set.shapeIds
+        );
+    }
+    if (draft.bounds.enabled) spawnBoundsOutline(opName, draft.bounds, set.shapeIds);
 
     mHandles[opUuid] = std::move(set);
 }

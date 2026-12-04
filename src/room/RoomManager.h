@@ -50,6 +50,7 @@ public:
     [[nodiscard]] uint64_t currentTick() const noexcept { return mServerTick; }
 
     [[nodiscard]] bool isPointInAnyProtectedArea(int dim, float x, float y, float z) const;
+    [[nodiscard]] bool blastMayReachProtectedArea(int dim, float x, float y, float z, float radius) const;
     [[nodiscard]] bool isPlayerInProtectedLobby(Player const& player) const;
 
     [[nodiscard]] RoomBrowserVm buildRoomBrowserVm(Player const& player, int page = 0) const;

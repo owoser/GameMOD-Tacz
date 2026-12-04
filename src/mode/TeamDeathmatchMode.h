@@ -33,7 +33,8 @@ public:
         RoomConfig const&            cfg,
         TeamId                       team,
         std::vector<Location> const& aliveEnemies,
-        uint64_t                     currentTick
+        uint64_t                     currentTick,
+        std::span<SpawnExposure const> exposure = {}
     ) override;
 
     [[nodiscard]] int        getTeamScore(TeamId team) const noexcept override;

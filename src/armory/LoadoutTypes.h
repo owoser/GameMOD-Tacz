@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -193,6 +194,7 @@ struct ArmoryItem {
     std::vector<std::string>      allowedAttachmentIds;
     std::string                   rawItemNbtB64;
     bool                          enabled           = true;
+    int                           requiredKills     = 0; // One-time unlock price in earned kill points.
 
     [[nodiscard]] bool operator==(ArmoryItem const&) const noexcept = default;
 };
@@ -371,6 +373,7 @@ inline void to_json(nlohmann::json& j, ArmoryItem const& item) {
         {"defaultAmmoId",        item.defaultAmmoId              },
         {"defaultAmmoStacks",    item.defaultAmmoStacks          },
         {"allowedAttachmentIds", item.allowedAttachmentIds       },
+        {"requiredKills",         item.requiredKills               },
         {"rawItemNbtB64",        item.rawItemNbtB64              },
         {"enabled",              item.enabled                    },
     };
@@ -405,6 +408,16 @@ inline void from_json(nlohmann::json const& j, ArmoryItem& item) {
     detail::jsonReadValue(j, "defaultAmmoId", item.defaultAmmoId);
     detail::jsonReadValue(j, "defaultAmmoStacks", item.defaultAmmoStacks);
     detail::jsonReadValue(j, "allowedAttachmentIds", item.allowedAttachmentIds);
+    if (auto const it = j.find("requiredKills"); it != j.end()) {
+        if (!it->is_number_integer() || *it < 0 || *it > 1000000) {
+            throw std::invalid_argument("requiredKills must be an integer between 0 and 1000000");
+        }
+        item.requiredKills = it->get<int>();
+        if (item.requiredKills != 0 && item.category != ArmoryCategory::Primary
+            && item.category != ArmoryCategory::Secondary) {
+            throw std::invalid_argument("requiredKills is only supported on primary/secondary weapons");
+        }
+    }
     detail::jsonReadValue(j, "rawItemNbtB64", item.rawItemNbtB64);
     detail::jsonReadValue(j, "enabled", item.enabled);
 }

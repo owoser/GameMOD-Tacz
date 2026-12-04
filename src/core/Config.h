@@ -52,6 +52,7 @@ struct DefaultsConfig {
 struct TaczConfig {
     bool        blockExplosiveTerrainDamage = true;
     bool        blockBulletGlassBreak       = true;
+    bool        provideSpareAmmoInBoxes     = false;
     int         defaultAmmoBoxLevel         = 1;
     std::string gunItemId                   = "tacz:modern_kinetic_gun";
     std::string attachmentItemId            = "tacz:attachment";

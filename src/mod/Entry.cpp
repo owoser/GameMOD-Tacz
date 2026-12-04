@@ -3,6 +3,7 @@
 #include "armory/ArmoryManager.h"
 #include "armory/GunsmithSandbox.h"
 #include "armory/TaczNbtCodec.h"
+#include "armory/WeaponProgression.h"
 #include "combat/ArenaProtector.h"
 #include "combat/CombatEngine.h"
 #include "command/GameCommand.h"
@@ -10,6 +11,8 @@
 #include "core/Logger.h"
 #include "integration/HologramLibFacade.h"
 #include "integration/TaczAdapter.h"
+#include "integration/TaczCombatPolicy.h"
+#include "integration/TaczRuntimePolicy.h"
 #include "room/RoomManager.h"
 #include "setup/SetupSession.h"
 #include "storage/PlayerSnapshotStore.h"
@@ -52,6 +55,7 @@ Level* currentLevel() {
 }
 
 void recoverPlayer(Player& player) {
+    GunsmithSandbox::purgeSandboxItems(player);
     auto& snapshots = PlayerSnapshotStore::getInstance();
     if (!snapshots.recoverIfActiveOnJoin(player, ConfigManager::getInstance().get().globalLobby)
         && snapshots.hasActiveSnapshot(player.getUuid().asString())) {
@@ -71,17 +75,22 @@ struct Entry::Impl {
     SqliteDb                                        db;
     std::vector<ll::event::ListenerPtr>              listeners;
     std::unordered_map<std::string, std::uint64_t>  lastRoomAction;
+    TaczRuntimePolicy::Generation                   taczGeneration = 0;
+    TaczCombatPolicy::Generation                    combatGeneration = 0;
     bool                                            loaded   = false;
     bool                                            enabled  = false;
     bool                                            stopping = false;
+    bool                                            playersRestored = false;
 
     void installListeners();
     void removeListeners();
+    [[nodiscard]] bool retireTaczPolicies();
     void restoreOnlinePlayers();
     bool handleAction(Player& player, ItemStack const& item, BlockPos const* block = nullptr);
 };
 
 bool Entry::Impl::handleAction(Player& player, ItemStack const& item, BlockPos const* block) {
+    if (GunsmithSandbox::getInstance().handleUtilityAction(player, item)) return true;
     static std::string const actionTag(TaczNbtCodec::kActionTagKey);
     auto const action = TaczNbtCodec::readCustomTag(item, actionTag);
     if (!action) return false;
@@ -102,6 +111,11 @@ bool Entry::Impl::handleAction(Player& player, ItemStack const& item, BlockPos c
     auto const* member = room ? room->findPlayer(uuid) : nullptr;
     if (!member || GunsmithSandbox::getInstance().isInSandbox(uuid)) return false;
     bool const respawn = *action == "room_respawn_switch";
+    if (*action == "room_objective") {
+        std::string error;
+        if (!room->interactObjective(player, tick, error) && !error.empty()) player.sendMessage("§c" + error);
+        return true;
+    }
     if (respawn ? room->state() != RoomState::InGame || member->alive : !hasWaitingToolbar(room->state())) {
         return true;
     }
@@ -137,7 +151,10 @@ void Entry::Impl::installListeners() {
         listeners.push_back(std::move(listener));
     };
     add.operator()<ll::event::ServerLevelTickEvent>([this](auto& event) {
-        if (enabled && !stopping) RoomManager::getInstance().onServerTick(event.level());
+        if (!enabled || stopping) return;
+        TaczRuntimePolicy::getInstance().observeServerTick(taczGeneration);
+        TaczCombatPolicy::getInstance().observeServerTick(combatGeneration);
+        RoomManager::getInstance().onServerTick(event.level());
     });
     add.operator()<ll::event::PlayerJoinEvent>([this](auto& event) {
         if (enabled && !stopping && !event.isCancelled()) recoverPlayer(event.self());
@@ -159,10 +176,15 @@ void Entry::Impl::installListeners() {
             && handleAction(event.self(), event.item(), &event.blockPos())) event.cancel();
     }, ll::event::EventPriority::High);
     add.operator()<ll::event::ServerStoppingEvent>([this](auto&) {
-        if (!enabled || stopping) return;
+        if (!enabled || playersRestored) return;
         stopping = true;
         clearGameCommandCallbacks();
+        if (!retireTaczPolicies()) {
+            logger().error("TaCZ 集成尚未确认注销，停服暂不修改在线玩家背包；原快照保留待恢复。");
+            return;
+        }
         restoreOnlinePlayers();
+        playersRestored = true;
     }, ll::event::EventPriority::High);
 }
 
@@ -170,6 +192,14 @@ void Entry::Impl::removeListeners() {
     auto& bus = ll::event::EventBus::getInstance();
     for (auto const& listener : listeners) bus.removeListener(listener);
     listeners.clear();
+}
+
+bool Entry::Impl::retireTaczPolicies() {
+    bool const refitRetired = TaczRuntimePolicy::getInstance().endLifecycle(taczGeneration);
+    if (refitRetired) taczGeneration = 0;
+    bool const combatRetired = TaczCombatPolicy::getInstance().endLifecycle(combatGeneration);
+    if (combatRetired) combatGeneration = 0;
+    return refitRetired && combatRetired;
 }
 
 void Entry::Impl::restoreOnlinePlayers() {
@@ -218,6 +248,7 @@ bool Entry::load() {
         return false;
     }
     PlayerSnapshotStore::getInstance().initialize(&mImpl->db);
+    WeaponProgression::getInstance().initialize(&mImpl->db);
     DeviceDetector::getInstance().initialize(&mImpl->db);
     RoomManager::getInstance().initialize(mImpl->dataDir, &mImpl->db);
     ArmoryManager::getInstance().initialize(mImpl->dataDir, &mImpl->db);
@@ -250,7 +281,13 @@ bool Entry::enable() {
 
     mImpl->enabled  = true;
     mImpl->stopping = false;
+    mImpl->playersRestored = false;
     try {
+        mImpl->taczGeneration = TaczRuntimePolicy::getInstance().beginLifecycle();
+        mImpl->combatGeneration = TaczCombatPolicy::getInstance().beginLifecycle();
+        if (!mImpl->taczGeneration || !mImpl->combatGeneration) {
+            throw std::runtime_error("TaCZ 集成的上一次生命周期尚未退出");
+        }
         UiRouter::getInstance().initialize();
         wireGameUi();
         mImpl->installListeners();
@@ -290,12 +327,20 @@ bool Entry::enable() {
 
 bool Entry::disable() {
     if (!mImpl->enabled) return true;
-    mImpl->enabled = false;
+    mImpl->stopping = true;
     clearGameCommandCallbacks();
+    if (!mImpl->retireTaczPolicies()) {
+        logger().error("TaCZ 集成尚未确认注销；拒绝卸载 GameMOD。请在服务器线程空闲后重试。");
+        return false;
+    }
+    mImpl->enabled = false;
+    if (!mImpl->playersRestored) {
+        mImpl->restoreOnlinePlayers();
+        mImpl->playersRestored = true;
+    }
     CombatEngine::getInstance().disable();
     ArenaProtector::getInstance().disable();
     mImpl->removeListeners();
-    if (!mImpl->stopping) mImpl->restoreOnlinePlayers();
     mImpl->stopping = false;
     UiRouter::getInstance().shutdown();
     HologramLibFacade::getInstance().shutdown();
@@ -305,6 +350,7 @@ bool Entry::disable() {
 bool Entry::unload() {
     if (!disable()) return false;
     DeviceDetector::getInstance().initialize(nullptr);
+    WeaponProgression::getInstance().initialize(nullptr);
     PlayerSnapshotStore::getInstance().initialize(nullptr);
     mImpl->db.close();
     mImpl->loaded = false;

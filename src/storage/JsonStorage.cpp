@@ -8,6 +8,13 @@
 #include <fstream>
 #include <system_error>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
+
 namespace gamemod_tacz::JsonStorage {
 
 namespace {
@@ -147,63 +154,18 @@ bool writeJsonAtomic(std::filesystem::path const& path, nlohmann::json const& da
     }
 
     ec.clear();
+#ifdef _WIN32
+    if (::MoveFileExW(tmpPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    ec = std::error_code(static_cast<int>(::GetLastError()), std::system_category());
+#else
     std::filesystem::rename(tmpPath, path, ec);
-    if (!ec) {
-        return true;
-    }
-
-    // Fallback when target already exists on a filesystem where rename does not overwrite directly.
-    std::error_code existsEc;
-    bool const      targetExists = std::filesystem::exists(path, existsEc);
-    if (!targetExists) {
-        std::error_code cleanupEc;
-        std::filesystem::remove(tmpPath, cleanupEc);
-        setError(outError, "Failed to rename temp file to '" + pathToUtf8(path) + "': " + ec.message());
-        return false;
-    }
-
-    std::filesystem::path bakPath = path;
-    bakPath += ".bak";
-    std::error_code bakEc;
-    std::filesystem::remove(bakPath, bakEc);
-
-    std::error_code moveOldEc;
-    std::filesystem::rename(path, bakPath, moveOldEc);
-    if (moveOldEc) {
-        // Last-resort remove + rename.
-        std::error_code rmEc;
-        std::filesystem::remove(path, rmEc);
-        if (rmEc) {
-            std::error_code cleanupEc;
-            std::filesystem::remove(tmpPath, cleanupEc);
-            setError(outError, "Failed to replace '" + pathToUtf8(path) + "': " + rmEc.message());
-            return false;
-        }
-        std::error_code retryEc;
-        std::filesystem::rename(tmpPath, path, retryEc);
-        if (retryEc) {
-            std::error_code cleanupEc;
-            std::filesystem::remove(tmpPath, cleanupEc);
-            setError(outError, "Failed to rename temp file to '" + pathToUtf8(path) + "': " + retryEc.message());
-            return false;
-        }
-        return true;
-    }
-
-    std::error_code replaceEc;
-    std::filesystem::rename(tmpPath, path, replaceEc);
-    if (replaceEc) {
-        std::error_code restoreEc;
-        std::filesystem::rename(bakPath, path, restoreEc);
-        std::error_code cleanupEc;
-        std::filesystem::remove(tmpPath, cleanupEc);
-        setError(outError, "Failed to replace '" + pathToUtf8(path) + "': " + replaceEc.message());
-        return false;
-    }
-
-    std::error_code removeBakEc;
-    std::filesystem::remove(bakPath, removeBakEc);
-    return true;
+    if (!ec) return true;
+#endif
+    // Never remove the previous configuration before its replacement succeeds.
+    std::error_code cleanupEc;
+    std::filesystem::remove(tmpPath, cleanupEc);
+    setError(outError, "Failed to replace '" + pathToUtf8(path) + "': " + ec.message());
+    return false;
 }
 
 std::optional<nlohmann::json> readJsonFile(std::filesystem::path const& path, std::string* outError) {

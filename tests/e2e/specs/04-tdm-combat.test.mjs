@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { after, before, describe, it } from 'node:test';
 import {
   distance3D,
+  getModPaths,
   isBedbooAvailable,
   MOD_NAME,
   removeRoomFixture,
@@ -21,10 +23,18 @@ const BLUE_SPAWN = { x: 290.5, y: 70, z: 300.5 };
 describe('04-tdm-combat: TDM match start, friendly fire block, kill/score/respawn without death screen, win & return to lobby', () => {
   let env = null;
   let swarm = null;
+  let configBackup = null;
 
   before(async () => {
     env = await startE2EServer();
     if (!env.hasGameMod) return;
+    const configPath = getModPaths(env.serverDir).configPath;
+    const original = fs.readFileSync(configPath);
+    const config = JSON.parse(original.toString('utf8'));
+    config.tacz.provideSpareAmmoInBoxes = true;
+    config.tacz.defaultAmmoBoxLevel = 1;
+    configBackup = { path: configPath, original };
+    fs.writeFileSync(configPath, JSON.stringify(config));
 
     // The test starts before any players load chunks. Keep both platforms loaded
     // so the test cannot mistake a fall through an unbuilt floor for a combat kill.
@@ -94,7 +104,8 @@ describe('04-tdm-combat: TDM match start, friendly fire block, kill/score/respaw
         equipTeamArmorMarker: true,
       },
     });
-    await env.client.command('game reload');
+    const reload = await env.client.command('game reload');
+    assert.equal(reload.success, true, `Reload TDM fixtures: ${reload.text}`);
   });
 
   after(async () => {
@@ -115,6 +126,7 @@ describe('04-tdm-combat: TDM match start, friendly fire block, kill/score/respaw
       removeRoomFixture(env.serverDir, ROOM_ID);
       await env.stop();
       env = null;
+      if (configBackup) fs.writeFileSync(configBackup.path, configBackup.original);
     }
   });
 
@@ -183,6 +195,13 @@ describe('04-tdm-combat: TDM match start, friendly fire block, kill/score/respaw
         `testfor @a[name="${bot.username}",hasitem={item=tacz:modern_kinetic_gun,quantity=1}]`
       );
       assert.equal(hasGun.success, true, `${bot.username} received the native TaCZ gun: ${hasGun.text}`);
+      const box = await waitUntil(() => bot.inventoryItems.find((item) => item.name === 'tacz:ammo_box' || item.name === 'ammo_box'),
+        { label: `${bot.username} native spare ammo box` });
+      const tag = box.nbt?.value?.tag?.value ?? box.nbt?.value;
+      assert.equal(tag?.AmmoId?.value, 'tacz:762x39');
+      assert.equal(tag?.Level?.value, 1);
+      assert.equal(tag?.Creative?.value, 0);
+      assert.ok(tag.AmmoCount.value > 0, 'issued ammo box has physical rounds');
     }
 
     // Group bots by actual assigned team based on spawn location

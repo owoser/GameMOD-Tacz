@@ -73,9 +73,13 @@ struct MatchHistoryRecord {
     std::string mvpName;
     int         durationSec = 0;
     int64_t     finishedAt  = 0;
+    std::string winnerUuid;
+    int         soloScore   = 0;
 
     [[nodiscard]] bool operator==(MatchHistoryRecord const&) const noexcept = default;
 };
+
+enum class WeaponUnlockResult : uint8_t { Unlocked, AlreadyOwned, InsufficientPoints, Error };
 
 class SqliteDb {
 public:
@@ -118,6 +122,11 @@ public:
         PlayerMatchStats const& matchStats
     );
     [[nodiscard]] std::vector<PlayerCareerStatsRecord> getTopKillLeaders(int limit = 10) const;
+
+    // Career kills are the earned balance. Purchases debit it in one atomic statement.
+    [[nodiscard]] std::optional<int64_t> getWeaponPoints(std::string_view uuid) const;
+    [[nodiscard]] bool hasWeaponUnlock(std::string_view uuid, std::string_view itemId) const;
+    [[nodiscard]] WeaponUnlockResult unlockWeapon(std::string_view uuid, std::string_view itemId, int price);
 
     // Match history
     [[nodiscard]] bool insertMatchHistory(MatchHistoryRecord const& rec, int64_t* outMatchId = nullptr);

@@ -1,7 +1,9 @@
 #include "armory/LoadoutTypes.h"
+#include "armory/PackJson.h"
 #include "core/Base64.h"
 #include "core/Config.h"
 #include "core/Types.h"
+#include "mode/ObjectiveRules.h"
 #include "mode/SpawnSelector.h"
 #include "room/RoomTypes.h"
 #include "storage/JsonStorage.h"
@@ -801,6 +803,26 @@ void testSpawnSelectorIgnoresOtherDimensions() {
     CHECK_EQ(*best, size_t{0});
 }
 
+void testSpawnSelectorExposure() {
+    SpawnSelector selector;
+    std::vector<Location> const spawns{
+        {0, 20.0f, 80.0f, 0.0f, 0.0f, 0.0f},
+        {0, 10.0f, 80.0f, 0.0f, 0.0f, 0.0f},
+    };
+    std::vector<Location> const enemies{{0, 0.0f, 80.0f, 0.0f, 0.0f, 0.0f}};
+    std::array const sight{SpawnExposure::Exposed, SpawnExposure::Unconfirmed};
+    CHECK_NEAR(selector.scoreCandidate(0, spawns[0], enemies, 100, {}, sight[0]), 0.0f, 1e-4f);
+    auto const selected = selector.selectBestIndex(spawns, enemies, 100, {}, sight);
+    CHECK(selected && *selected == 1);
+    auto const lastUsed = selector.getLastUsedTick(1);
+    CHECK(lastUsed && *lastUsed == 100);
+    selector.reset();
+    auto const unsampled = selector.selectBestIndex(spawns, enemies, 100, {}, std::span(sight).first(1));
+    CHECK(unsampled && *unsampled == 0);
+    std::vector<Location> const remote{{1, 0.0f, 80.0f, 0.0f, 0.0f, 0.0f}};
+    CHECK_NEAR(selector.scoreCandidate(1, spawns[1], remote, 100, {}, SpawnExposure::Exposed), 1000.0f, 1e-4f);
+}
+
 void testSpawnSelectorSingleSpawnAndEmptyFallback() {
     SpawnSelector selector;
 
@@ -834,18 +856,24 @@ void testConfigManagerDefaultsInvariantsAndPersistence() {
     CHECK_EQ(mgr.get().schemaVersion, 1);
     CHECK_EQ(mgr.get().ui.chestOpenDelayTicks, 7);
     CHECK(!mgr.get().globalLobby.configured);
+    CHECK(!mgr.get().tacz.provideSpareAmmoInBoxes);
+    CHECK_EQ(mgr.get().tacz.defaultAmmoBoxLevel, 1);
 
     // Enforce chestOpenDelayTicks >= 7 (and maxCustomSlotsPerPlayer in [1, 5]) on load
     {
         nlohmann::json tampered = mgr.get();
         tampered["ui"]["chestOpenDelayTicks"]        = 2;
         tampered["loadout"]["maxCustomSlotsPerPlayer"] = 99;
+        tampered["tacz"]["provideSpareAmmoInBoxes"]    = true;
+        tampered["tacz"]["defaultAmmoBoxLevel"]        = 99;
         CHECK(JsonStorage::writeJsonAtomic(cfgPath, tampered, &err));
 
         ConfigManager clampedMgr;
         CHECK(clampedMgr.load(cfgPath, &err));
         CHECK_EQ(clampedMgr.get().ui.chestOpenDelayTicks, 7);
         CHECK_EQ(clampedMgr.get().loadout.maxCustomSlotsPerPlayer, 5);
+        CHECK(clampedMgr.get().tacz.provideSpareAmmoInBoxes);
+        CHECK_EQ(clampedMgr.get().tacz.defaultAmmoBoxLevel, 2);
     }
 
     // Also test negative value clamped to 7 and higher value (>7) preserved
@@ -1414,6 +1442,203 @@ void testSqliteDbAllFiveTablesAndWal() {
     db2.close();
 }
 
+void testObjectiveCaptureAndContest() {
+    Location const site{1, 1.0f, 64.0f, 2.0f, 0.0f, 0.0f};
+    Location const anotherDimension{0, 1.0f, 64.0f, 2.0f, 0.0f, 0.0f};
+    DominationSettings settings;
+    settings.zones[0] = ObjectiveZone{site, 4.0};
+    settings.targetScore = 2;
+    settings.matchDurationTicks = 100;
+    settings.captureTicks = 4;
+    settings.scoreIntervalTicks = 4;
+    DominationRules rules;
+    rules.start(settings, 100);
+    std::array roster{
+        ModeParticipant{"red", TeamId::Red, true, site},
+        ModeParticipant{"blue", TeamId::Blue, true, site},
+    };
+    rules.tick(104, roster);
+    CHECK(rules.objectives()[0].contested);
+    CHECK_EQ(rules.scores().red, 0);
+    roster[1].location = anotherDimension;
+    rules.tick(108, roster);
+    CHECK(!rules.objectives()[0].contested);
+    CHECK_EQ(rules.objectives()[0].owner, TeamId::Red);
+    CHECK_EQ(rules.scores().red, 1);
+    rules.tick(108, roster);
+    CHECK_EQ(rules.scores().red, 1);
+    rules.tick(180, roster);
+    CHECK_EQ(rules.scores().red, 2);
+    CHECK(rules.outcome());
+    CHECK_EQ(rules.outcome()->winner, TeamId::Red);
+    CHECK_EQ(rules.outcome()->reason, ModeEndReason::TargetScore);
+    settings.matchDurationTicks = 0;
+    rules.start(settings, 100);
+    rules.tick(100, roster);
+    CHECK(rules.outcome() && rules.outcome()->isDraw());
+}
+
+void testBombClockRoundAndDefuse() {
+    Location const site{1, 1.0f, 64.0f, 2.0f, 0.0f, 0.0f};
+    Location const outside{1, 20.0f, 64.0f, 2.0f, 0.0f, 0.0f};
+    SearchAndDestroySettings settings;
+    settings.sites[0] = ObjectiveZone{site, 3.0};
+    settings.roundDurationTicks = 40;
+    settings.bombDurationTicks = 5;
+    settings.plantTicks = 3;
+    settings.defuseTicks = 2;
+    settings.targetRoundWins = 1;
+    std::array roster{
+        ModeParticipant{"red", TeamId::Red, true, site},
+        ModeParticipant{"blue", TeamId::Blue, true, outside},
+        ModeParticipant{"late", TeamId::Red, true, outside},
+    };
+    auto const opening = std::span(roster).first(2);
+    SearchAndDestroyRules rules;
+    rules.start(settings, 100, opening);
+    CHECK(!rules.canParticipate("late"));
+    CHECK(rules.interact("red", 102, roster));
+    rules.tick(120, roster);
+    CHECK_EQ(rules.round().reason, ModeEndReason::BombDetonated);
+    CHECK(rules.outcome());
+    CHECK_EQ(rules.outcome()->winner, TeamId::Red);
+    settings.targetRoundWins = 2;
+    rules.start(settings, 100, opening);
+    CHECK(rules.interact("red", 102, opening));
+    rules.tick(105, opening);
+    CHECK_EQ(rules.round().phase, SearchRoundPhase::BombPlanted);
+    roster[0].location = outside;
+    roster[1].location = site;
+    CHECK(rules.interact("blue", 106, opening));
+    rules.tick(108, opening);
+    CHECK_EQ(rules.round().reason, ModeEndReason::BombDefused);
+    CHECK_EQ(rules.scores().blue, 1);
+    CHECK(rules.beginNextRound(122, roster));
+    CHECK_EQ(rules.round().attackers, TeamId::Blue);
+    CHECK(rules.canParticipate("late"));
+    roster[0].alive = false;
+    rules.tick(123, roster);
+    roster[0].alive = true;
+    rules.tick(124, roster);
+    CHECK(!rules.canParticipate("red"));
+    CHECK(!rules.outcome());
+}
+
+void testSoloScoreAndTimeTie() {
+    FreeForAllRules rules;
+    rules.start({.targetScore = 2, .matchDurationTicks = 10}, 100);
+    rules.onKill("A", "A", 101);
+    rules.onKill("A", "B", 102);
+    rules.onKill("B", "A", 103);
+    CHECK_EQ(rules.leaderScore(), 1);
+    CHECK(!rules.outcome());
+    rules.onKill("B", "A", 110);
+    CHECK(rules.outcome() && rules.outcome()->isDraw());
+    CHECK_EQ(rules.outcome()->reason, ModeEndReason::TimeExpired);
+    CHECK_EQ(rules.score("B"), 1);
+    rules.start({.targetScore = 1, .matchDurationTicks = 10}, 200);
+    rules.onKill("A", "B", 201);
+    CHECK(rules.outcome());
+    CHECK_EQ(rules.outcome()->winnerUuid, std::string("A"));
+    CHECK_EQ(rules.outcome()->winner, TeamId::None);
+}
+
+void testWeaponUnlockBalances() {
+    TempDirGuard temp("sqlite-weapon-unlocks");
+    auto const dbPath = temp.path() / "unlocks.db";
+    SqliteDb writer, reader;
+    CHECK(writer.open(dbPath));
+    CHECK(reader.open(dbPath));
+    CHECK_EQ(reader.getWeaponPoints("player"), std::optional<int64_t>{0});
+    CHECK_EQ(reader.unlockWeapon("player", "weapon-1", 1), WeaponUnlockResult::InsufficientPoints);
+    CHECK_EQ(writer.unlockWeapon("player", "weapon-1", 0), WeaponUnlockResult::Error);
+    PlayerMatchStats result;
+    result.kills = 4;
+    CHECK(writer.recordMatchPlayerStats("player", "Player", true, result));
+    CHECK_EQ(reader.getWeaponPoints("player"), std::optional<int64_t>{4});
+    CHECK_EQ(reader.unlockWeapon("player", "weapon-1", 3), WeaponUnlockResult::Unlocked);
+    CHECK_EQ(writer.unlockWeapon("player", "weapon-1", 3), WeaponUnlockResult::AlreadyOwned);
+    CHECK_EQ(writer.unlockWeapon("player", "weapon-2", 2), WeaponUnlockResult::InsufficientPoints);
+    CHECK_EQ(writer.unlockWeapon("player", "weapon-2", 1), WeaponUnlockResult::Unlocked);
+    CHECK_EQ(writer.getWeaponPoints("player"), std::optional<int64_t>{0});
+    CHECK_EQ(writer.getPlayerStats("player")->kills, 4);
+    CHECK(!reader.hasWeaponUnlock("other", "weapon-1"));
+    reader.close();
+    CHECK(reader.open(dbPath));
+    CHECK(reader.hasWeaponUnlock("player", "weapon-1"));
+    CHECK(reader.hasWeaponUnlock("player", "weapon-2"));
+    CHECK_EQ(reader.getWeaponPoints("player"), std::optional<int64_t>{0});
+
+    ArmoryItem item;
+    item.requiredKills = 123;
+    nlohmann::json priced = item;
+    CHECK_EQ(priced.get<ArmoryItem>().requiredKills, 123);
+    priced.erase("requiredKills");
+    CHECK_EQ(priced.get<ArmoryItem>().requiredKills, 0);
+    priced["requiredKills"] = -1;
+    bool rejected = false;
+    try { (void)priced.get<ArmoryItem>(); } catch (std::invalid_argument const&) { rejected = true; }
+    CHECK(rejected);
+}
+
+void testSqliteLegacyMatchMigration() {
+    TempDirGuard temp("sqlite-legacy");
+    auto const dbPath = temp.path() / "legacy.db";
+    sqlite3* legacy = nullptr;
+    CHECK_EQ(sqlite3_open(JsonStorage::pathToUtf8(dbPath).c_str(), &legacy), SQLITE_OK);
+    int const rc = sqlite3_exec(legacy, R"SQL(
+        CREATE TABLE match_history (match_id INTEGER PRIMARY KEY AUTOINCREMENT, room_id TEXT NOT NULL,
+            mode TEXT NOT NULL, winner_team TEXT NOT NULL, red_score INTEGER NOT NULL, blue_score INTEGER NOT NULL,
+            mvp_uuid TEXT NOT NULL DEFAULT '', mvp_name TEXT NOT NULL DEFAULT '', duration_sec INTEGER NOT NULL,
+            finished_at INTEGER NOT NULL);
+        INSERT INTO match_history (room_id, mode, winner_team, red_score, blue_score, duration_sec, finished_at)
+            VALUES ('old', 'td', 'red', 50, 42, 40, 500);
+    )SQL", nullptr, nullptr, nullptr);
+    sqlite3_close(legacy);
+    CHECK_EQ(rc, SQLITE_OK);
+    SqliteDb db;
+    std::string err;
+    CHECK(db.open(dbPath, &err));
+    auto old = db.getRecentMatches(1);
+    CHECK_EQ(old.size(), size_t{1});
+    CHECK_EQ(old[0].redScore, 50);
+    CHECK(old[0].winnerUuid.empty());
+    CHECK_EQ(old[0].soloScore, 0);
+    MatchHistoryRecord solo;
+    solo.roomId = "new";
+    solo.mode = "ffa";
+    solo.winnerTeam = "none";
+    solo.winnerUuid = "winner";
+    solo.soloScore = 12;
+    solo.finishedAt = 501;
+    CHECK(db.insertMatchHistory(solo));
+    db.close();
+    CHECK(db.open(dbPath, &err));
+    auto recent = db.getRecentMatches(2);
+    CHECK_EQ(recent.size(), size_t{2});
+    CHECK_EQ(recent[0].winnerUuid, solo.winnerUuid);
+    CHECK_EQ(recent[0].soloScore, solo.soloScore);
+}
+
+void testTaCZPackJsonIdenticalDuplicate() {
+    using gamemod_tacz::pack_detail::PackJsonReader;
+    auto const doc = PackJsonReader::parse(R"JSON({
+        "can_slide": false,
+        "children": [{ "data": [0, false] }, { "data": [1, true] }],
+        /* The bundled M95 repeats can_slide unchanged. */ "can_slide": false,
+        "nested": {"items": [1, {"value": "a"}]}, "nested": {"items": [1, {"value": "a"}]}
+    })JSON");
+    CHECK(doc.has_value());
+    CHECK_EQ(doc->at("can_slide"), false);
+    CHECK_EQ(doc->at("children").size(), size_t{2});
+    CHECK_EQ(doc->at("nested").at("items")[size_t{1}].at("value"), "a");
+    CHECK(!PackJsonReader::parse(R"({"can_slide":false, "can_slide":true})"));
+    CHECK(!PackJsonReader::parse(R"({"v":{"items":[1]}, "v":{"items":[1.0]}})"));
+    CHECK(!PackJsonReader::parse(R"({"data":[{"x":1, "\u0078":2}]})"));
+    CHECK(!PackJsonReader::parse(R"({"v":1,})"));
+    CHECK(!PackJsonReader::parse(std::string(129, '[') + "null" + std::string(129, ']')));
+}
+
 } // namespace
 
 int main() {
@@ -1434,11 +1659,18 @@ int main() {
         {"spawn_selector_recent_reuse_rotation",          testSpawnSelectorRecentReuseRotation          },
         {"spawn_selector_too_close_penalty",              testSpawnSelectorTooClosePenalty              },
         {"spawn_selector_ignores_other_dimensions",       testSpawnSelectorIgnoresOtherDimensions       },
+        {"spawn_selector_penalizes_confirmed_exposure",    testSpawnSelectorExposure                     },
         {"spawn_selector_single_spawn_and_empty",         testSpawnSelectorSingleSpawnAndEmptyFallback  },
         {"config_manager_defaults_invariants_persist",    testConfigManagerDefaultsInvariantsAndPersistence},
         {"json_storage_rooms_utf8_atomic_and_delete",     testJsonStorageRoomsUtf8AtomicAndDelete       },
         {"json_storage_armory_and_kits_roundtrip",        testJsonStorageArmoryAndKitsRoundtrip         },
         {"sqlite_db_wal_mode_and_all_five_tables",        testSqliteDbAllFiveTablesAndWal               },
+        {"domination_capture_contest_and_score_clock",   testObjectiveCaptureAndContest              },
+        {"snd_round_roster_and_bomb_clock",                testBombClockRoundAndDefuse                  },
+        {"ffa_personal_score_and_deadline_tie",             testSoloScoreAndTimeTie                     },
+        {"sqlite_db_migrates_preview_match_history",       testSqliteLegacyMatchMigration              },
+        {"weapon_points_purchase_and_persistence",        testWeaponUnlockBalances                    },
+        {"tacz_pack_accepts_only_identical_duplicate_keys", testTaCZPackJsonIdenticalDuplicate         },
     };
 
     int passed = 0;

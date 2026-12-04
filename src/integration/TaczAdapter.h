@@ -12,15 +12,20 @@ class Player;
 
 namespace gamemod_tacz {
 
-class ArmoryManager;
-
 namespace TaczAdapter {
+
+struct AmmoReward {
+    std::string ammoId;
+    int rounds = 0;
+    int stackLimit = 0;
+};
 
 [[nodiscard]] bool isTaczLoaded();
 
 [[nodiscard]] std::string resolveWeaponDisplayName(Player const& attacker);
+[[nodiscard]] AmmoReward resolveMagazineReward(Player const& shooter);
 
-bool giveBonusMagOnKill(Player& killer, ArmoryManager const& armory);
+void giveBonusMagOnKill(Player& killer, AmmoReward const& reward);
 
 [[nodiscard]] std::vector<ItemStack>
 readChestContents(Level& level, BlockLocation const& loc, std::string& outError);

@@ -5,7 +5,10 @@
 
 #include "ll/api/form/CustomForm.h"
 #include "ll/api/form/SimpleForm.h"
+#include "ll/api/service/Bedrock.h"
+#include "mc/platform/UUID.h"
 #include "mc/world/actor/player/Player.h"
+#include "mc/world/level/Level.h"
 
 #include <algorithm>
 #include <cmath>
@@ -45,27 +48,6 @@ constexpr size_t kMaxRenameCodepoints    = 20;
         ++count;
     }
     return std::string(input.substr(0, bytePos));
-}
-
-using ButtonAction = std::function<void(Player&)>;
-
-void sendSimpleFormWithActions(
-    Player&                   player,
-    ll::form::SimpleForm&     form,
-    std::vector<ButtonAction> actions
-) {
-    form.sendTo(player, [actions = std::move(actions)](Player& p, int idx, ll::form::FormCancelReason) {
-        if (idx < 0 || static_cast<size_t>(idx) >= actions.size()) {
-            return;
-        }
-        auto const& fn = actions[static_cast<size_t>(idx)];
-        if (fn) {
-            try {
-                fn(p);
-            } catch (...) {
-            }
-        }
-    });
 }
 
 [[nodiscard]] std::string trimWhitespace(std::string_view input) {
@@ -193,6 +175,15 @@ formatAttachmentSummary(std::array<std::string, kAttachmentSlotCount> const& att
 
 } // namespace
 
+struct FormUiRenderer::FormSession {
+    explicit FormSession(std::vector<ButtonAction> actions) : buttons(std::move(actions)) {}
+    explicit FormSession(ll::form::CustomForm::Callback action) : customAction(std::move(action)) {}
+
+    std::string                    uuid;
+    std::vector<ButtonAction>      buttons;
+    ll::form::CustomForm::Callback customAction;
+};
+
 void FormUiRenderer::setCallbackProvider(CallbackProvider provider) {
     std::lock_guard<std::mutex> lock(mMutex);
     mCallbackProvider = std::move(provider);
@@ -227,16 +218,119 @@ FormUiRenderer::PreviewHandler FormUiRenderer::getPreviewHandler() const {
     return mPreviewHandler;
 }
 
-void FormUiRenderer::closeForPlayer(Player& player) {
-    (void)HologramLibFacade::getInstance().closeForm(player.getRealName());
+void FormUiRenderer::initialize() {
+    std::lock_guard lock(mMutex);
+    mActive = true;
 }
 
-void FormUiRenderer::onPlayerDisconnect(std::string const& playerName) {
-    if (playerName.empty()) {
-        return;
+void FormUiRenderer::shutdown() {
+    decltype(mSessions) sessions;
+    {
+        std::lock_guard lock(mMutex);
+        mActive = false;
+        sessions.swap(mSessions);
+        mSettingsOrigins.clear();
     }
-    std::lock_guard<std::mutex> lock(mMutex);
-    mSettingsOrigins.erase(playerName);
+    for (auto const& [name, session] : sessions) {
+        closeForPlayerName(name, session->uuid);
+    }
+}
+
+bool FormUiRenderer::beginForm(Player& player, std::shared_ptr<FormSession> const& session) {
+    auto const name = player.getRealName();
+    if (name.empty() || player.getUuid() == mce::UUID{}) return false;
+    session->uuid = player.getUuid().asString();
+    std::lock_guard lock(mMutex);
+    if (!mActive) return false;
+    mSessions[name] = session;
+    return true;
+}
+
+bool FormUiRenderer::consumeForm(Player& player, FormSession const& expected) {
+    if (player.getUuid().asString() != expected.uuid) return false;
+    std::lock_guard lock(mMutex);
+    auto const it = mSessions.find(player.getRealName());
+    if (!mActive || it == mSessions.end() || it->second.get() != &expected) return false;
+    mSessions.erase(it);
+    return true;
+}
+
+void FormUiRenderer::sendSimpleFormWithActions(
+    Player& player, ll::form::SimpleForm& form, std::vector<ButtonAction> actions
+) {
+    auto session = std::make_shared<FormSession>(std::move(actions));
+    if (!beginForm(player, session)) return;
+    form.sendTo(player, [this, weak = std::weak_ptr{session}](Player& p, int idx, ll::form::FormCancelReason) {
+        auto const current = weak.lock();
+        if (!current || !consumeForm(p, *current) || idx < 0 || static_cast<size_t>(idx) >= current->buttons.size()) {
+            return;
+        }
+        if (auto const& action = current->buttons[static_cast<size_t>(idx)]; action) {
+            try {
+                action(p);
+            } catch (...) {
+            }
+        }
+    });
+}
+
+void FormUiRenderer::sendCustomFormWithAction(Player& player, ll::form::CustomForm& form, FormSession&& action) {
+    auto session = std::make_shared<FormSession>(std::move(action));
+    if (!beginForm(player, session)) return;
+    form.sendTo(
+        player,
+        [this, weak = std::weak_ptr{session}](
+            Player& p, ll::form::CustomFormResult const& result, ll::form::FormCancelReason reason
+        ) {
+            auto const current = weak.lock();
+            if (current && consumeForm(p, *current) && current->customAction) {
+                current->customAction(p, result, reason);
+            }
+        }
+    );
+}
+
+void FormUiRenderer::closeForPlayer(Player& player) {
+    closeForPlayerName(player.getRealName(), player.getUuid().asString());
+}
+
+void FormUiRenderer::closeForPlayerName(std::string const& playerName, std::string const& expectedUuid) {
+    if (playerName.empty()) return;
+    {
+        std::lock_guard lock(mMutex);
+        if (auto const it = mSessions.find(playerName); it != mSessions.end()
+            && (expectedUuid.empty() || it->second->uuid == expectedUuid)) {
+            mSessions.erase(it);
+        }
+    }
+    if (!expectedUuid.empty()) {
+        auto level = ll::service::getLevel();
+        auto* player = level ? level->getPlayer(playerName) : nullptr;
+        if (!player || player->getRealName() != playerName || player->getUuid().asString() != expectedUuid) return;
+    }
+    // Also close non-renderer Game forms (e.g. setup) on explicit close.
+    (void)HologramLibFacade::getInstance().closeForm(playerName);
+}
+
+bool FormUiRenderer::closeTrackedForm(Player& player) {
+    auto const name = player.getRealName();
+    {
+        std::lock_guard lock(mMutex);
+        auto const it = mSessions.find(name);
+        if (it == mSessions.end()) return false;
+        bool const samePlayer = it->second->uuid == player.getUuid().asString();
+        mSessions.erase(it);
+        if (!samePlayer) return false;
+    }
+    return HologramLibFacade::getInstance().closeForm(name);
+}
+
+void FormUiRenderer::onPlayerDisconnect(std::string const& playerName, std::string const& uuid) {
+    std::lock_guard lock(mMutex);
+    if (auto const it = mSessions.find(playerName); it != mSessions.end() && it->second->uuid == uuid) {
+        mSessions.erase(it);
+    }
+    mSettingsOrigins.erase(uuid);
 }
 
 // ---------------------------------------------------------------------------
@@ -314,7 +408,7 @@ void FormUiRenderer::showRoomBrowser(Player& player, RoomBrowserVm const& vm) {
     actions.emplace_back([this](Player& p) {
         {
             std::lock_guard<std::mutex> lock(mMutex);
-            mSettingsOrigins[p.getRealName()] = SettingsOrigin::RoomBrowser;
+            mSettingsOrigins[p.getUuid().asString()] = SettingsOrigin::RoomBrowser;
         }
         if (auto cbs = getCallbacks(); cbs && cbs->onOpenSettings) {
             cbs->onOpenSettings(p);
@@ -335,8 +429,12 @@ void FormUiRenderer::showWaitingHub(Player& player, WaitingHubVm const& vm) {
         content << " §8(§6" << vm.timerSec << "秒§8)";
     }
     content << "\n";
-    content << "§7你的队伍: " << coloredTeamLabel(vm.team) << " §8| §c红 " << vm.redCount << "/" << vm.maxPerTeam
-            << " §8| §9蓝 " << vm.blueCount << "/" << vm.maxPerTeam << "\n";
+    if (isTeamMode(vm.mode)) {
+        content << "§7你的队伍: " << coloredTeamLabel(vm.team) << " §8| §c红 " << vm.redCount << "/" << vm.maxPerTeam
+                << " §8| §9蓝 " << vm.blueCount << "/" << vm.maxPerTeam << "\n";
+    } else {
+        content << "§7玩法: §e个人死斗 · 不用选队\n";
+    }
     content << "§7准备状态: " << (vm.ready ? "§a已准备" : "§7未准备") << " §8(" << vm.readyCount << "/" << vm.totalCount
             << ")\n";
     content << "§7当前装备: §b" << (vm.activeLoadoutName.empty() ? "默认套装" : vm.activeLoadoutName);
@@ -344,15 +442,15 @@ void FormUiRenderer::showWaitingHub(Player& player, WaitingHubVm const& vm) {
     ll::form::SimpleForm      form("§l§6等待区 · " + (vm.roomDisplayName.empty() ? vm.roomId : vm.roomDisplayName), content.str());
     std::vector<ButtonAction> actions;
 
-    form.appendButton(
-        "§e选择队伍\n§c红 " + std::to_string(vm.redCount) + "/" + std::to_string(vm.maxPerTeam) + " §8| §9蓝 "
-        + std::to_string(vm.blueCount) + "/" + std::to_string(vm.maxPerTeam)
-    );
-    actions.emplace_back([this](Player& p) {
-        if (auto cbs = getCallbacks(); cbs && cbs->onOpenTeamSelect) {
-            cbs->onOpenTeamSelect(p);
-        }
-    });
+    if (isTeamMode(vm.mode)) {
+        form.appendButton(
+            "§e选择队伍\n§c红 " + std::to_string(vm.redCount) + "/" + std::to_string(vm.maxPerTeam) + " §8| §9蓝 "
+            + std::to_string(vm.blueCount) + "/" + std::to_string(vm.maxPerTeam)
+        );
+        actions.emplace_back([this](Player& p) {
+            if (auto cbs = getCallbacks(); cbs && cbs->onOpenTeamSelect) cbs->onOpenTeamSelect(p);
+        });
+    }
 
     form.appendButton(
         "§b武器配装中心\n§7当前: " + (vm.activeLoadoutName.empty() ? std::string("默认套装") : vm.activeLoadoutName)
@@ -387,7 +485,7 @@ void FormUiRenderer::showWaitingHub(Player& player, WaitingHubVm const& vm) {
     actions.emplace_back([this](Player& p) {
         {
             std::lock_guard<std::mutex> lock(mMutex);
-            mSettingsOrigins[p.getRealName()] = SettingsOrigin::WaitingHub;
+            mSettingsOrigins[p.getUuid().asString()] = SettingsOrigin::WaitingHub;
         }
         if (auto cbs = getCallbacks(); cbs && cbs->onOpenSettings) {
             cbs->onOpenSettings(p);
@@ -463,7 +561,8 @@ void FormUiRenderer::showLoadoutCenter(Player& player, LoadoutCenterVm const& vm
     ll::form::SimpleForm form(vm.isRespawnSwitch ? "§l§6复活快速切换装备" : "§l§b武器配装中心", content.str());
     std::vector<ButtonAction> actions;
 
-    // Preset kits
+    // Detail/slot forms share one owned snapshot for their back navigation.
+    auto const origin = vm.isRespawnSwitch ? nullptr : std::make_shared<LoadoutCenterVm const>(vm);
     for (auto const& kit : vm.presets) {
         std::string label = (kit.selected ? "§a✔ " : "§e") + std::string("[预设] ") + kit.displayName;
         if (!kit.description.empty()) {
@@ -479,11 +578,7 @@ void FormUiRenderer::showLoadoutCenter(Player& player, LoadoutCenterVm const& vm
                 }
             });
         } else {
-            PresetKitVm     kitCopy = kit;
-            LoadoutCenterVm vmCopy  = vm;
-            actions.emplace_back([this, kitCopy = std::move(kitCopy), vmCopy = std::move(vmCopy)](Player& p) {
-                showPresetKitDetailForm(p, kitCopy, vmCopy);
-            });
+            actions.emplace_back([this, kit, origin](Player& p) { showPresetKitDetailForm(p, kit, *origin); });
         }
     }
 
@@ -513,16 +608,14 @@ void FormUiRenderer::showLoadoutCenter(Player& player, LoadoutCenterVm const& vm
                 }
             });
         } else {
-            CustomSlotSummaryVm slotCopy = slotVm;
-            LoadoutCenterVm     vmCopy   = vm;
-            actions.emplace_back([this, slotCopy = std::move(slotCopy), vmCopy = std::move(vmCopy)](Player& p) {
-                if (!slotCopy.configured) {
+            actions.emplace_back([this, slotVm, origin](Player& p) {
+                if (!slotVm.configured) {
                     if (auto cbs = getCallbacks(); cbs && cbs->onOpenCustomEditor) {
-                        cbs->onOpenCustomEditor(p, slotCopy.slotIndex);
+                        cbs->onOpenCustomEditor(p, slotVm.slotIndex);
                     }
                     return;
                 }
-                showCustomSlotActionForm(p, slotCopy, vmCopy);
+                showCustomSlotActionForm(p, slotVm, *origin);
             });
         }
     }
@@ -532,7 +625,7 @@ void FormUiRenderer::showLoadoutCenter(Player& player, LoadoutCenterVm const& vm
         actions.emplace_back([this](Player& p) {
             {
                 std::lock_guard<std::mutex> lock(mMutex);
-                mSettingsOrigins[p.getRealName()] = SettingsOrigin::LoadoutCenter;
+                mSettingsOrigins[p.getUuid().asString()] = SettingsOrigin::LoadoutCenter;
             }
             if (auto cbs = getCallbacks(); cbs && cbs->onOpenSettings) {
                 cbs->onOpenSettings(p);
@@ -1060,7 +1153,7 @@ void FormUiRenderer::showSettingsMenu(Player& player, PlayerSettingsVm const& vm
     SettingsOrigin origin = SettingsOrigin::None;
     {
         std::lock_guard<std::mutex> lock(mMutex);
-        if (auto const it = mSettingsOrigins.find(player.getRealName()); it != mSettingsOrigins.end()) {
+        if (auto const it = mSettingsOrigins.find(player.getUuid().asString()); it != mSettingsOrigins.end()) {
             origin = it->second;
         }
     }
@@ -1101,10 +1194,12 @@ void FormUiRenderer::showCustomRenameDialog(Player& player, int slotIndex, std::
     form.appendLabel("§7请输入新的方案显示名称（1~20 个字符），提交后自动保存。");
     form.appendInput("name", "方案名称", "例如：近战突击 / 远程狙击", currentName);
 
-    form.sendTo(
+    sendCustomFormWithAction(
         player,
-        [this, slotIndex](Player& p, ll::form::CustomFormResult const& res, ll::form::FormCancelReason) {
+        form,
+        FormSession{[this, slotIndex](Player& p, ll::form::CustomFormResult const& res, ll::form::FormCancelReason reason) {
             if (!res) {
+                if (reason != ModalFormCancelReason::UserClosed) return;
                 if (auto cbs = getCallbacks(); cbs && cbs->onOpenCustomEditor) {
                     cbs->onOpenCustomEditor(p, slotIndex);
                 }
@@ -1129,7 +1224,7 @@ void FormUiRenderer::showCustomRenameDialog(Player& player, int slotIndex, std::
             if (auto cbs = getCallbacks(); cbs && cbs->onRenameCustomSlot) {
                 cbs->onRenameCustomSlot(p, slotIndex, trimmed);
             }
-        }
+        }}
     );
 }
 
@@ -1190,17 +1285,11 @@ void FormUiRenderer::showRoomParamsForm(Player& player, RoomParamsEditVm const& 
     form.appendToggle("allowJoinInProgress", "允许中途加入 (JIP)", vm.allowJoinInProgress);
     form.appendToggle("enforceTeamBalance", "强制红蓝队伍人数平衡", vm.enforceTeamBalance);
 
-    RoomParamsEditVm original = vm;
-    form.sendTo(
+    sendCustomFormWithAction(
         player,
-        [this, original = std::move(original)](
-            Player&                            p,
-            ll::form::CustomFormResult const&  res,
-            ll::form::FormCancelReason
-        ) {
-            if (!res) {
-                return;
-            }
+        form,
+        FormSession{[this, original = vm](Player& p, ll::form::CustomFormResult const& res, ll::form::FormCancelReason) {
+            if (!res) return;
             RoomParamsEditVm updated = original;
             std::string      name    = trimWhitespace(extractString(*res, "displayName", original.displayName));
             if (!name.empty()) {
@@ -1221,7 +1310,7 @@ void FormUiRenderer::showRoomParamsForm(Player& player, RoomParamsEditVm const& 
             if (auto cbs = getCallbacks(); cbs && cbs->onSubmitRoomParamsEdit) {
                 cbs->onSubmitRoomParamsEdit(p, updated);
             }
-        }
+        }}
     );
 }
 

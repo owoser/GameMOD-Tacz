@@ -3,6 +3,7 @@
 #include "room/RoomTypes.h"
 #include "ui/UiTypes.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -15,14 +16,21 @@ class Player;
 
 namespace gamemod_tacz {
 
-struct SetupDraftSession {
-    std::string             opUuid;
-    std::string             opName;
-    bool                    isEditingExisting = false;
+struct SetupUndoState {
     RoomConfig              draft;
-    std::vector<RoomConfig> undoStack;
     std::optional<Location> pendingBoundsCorner1;
-    uint64_t                lastToolUseTick = 0;
+};
+
+struct SetupDraftSession {
+    std::string                opUuid;
+    std::string                opName;
+    bool                       isEditingExisting = false;
+    RoomConfig                 draft;
+    std::vector<SetupUndoState> undoStack;
+    std::optional<Location>    pendingBoundsCorner1;
+    std::optional<uint64_t>     lastToolUseTick;
+    std::size_t                 objectiveIndex = 0;
+    uint64_t                    paramsFormToken = 0;
 };
 
 class SetupSessionManager {
@@ -48,11 +56,14 @@ public:
 
     // Returns true if the event was consumed by SetupSessionManager.
     bool handleBlockInteract(Player& op, BlockPos const& blockPos, uint64_t currentTick);
+    // For a cancellable block attack event (not a completed block break).
+    bool handleBlockAttack(Player& op, BlockPos const& blockPos, uint64_t currentTick);
     bool handleItemUse(Player& op, uint64_t currentTick);
 
     bool setPointManual(Player& op, PointRole role, Location const& loc, std::string& outError);
     bool undo(Player& op, std::string& outError);
-    bool applyParamsEdit(Player& op, RoomParamsEditVm const& vm, std::string& outError);
+    // Only the current setup form can apply its parameters. Legacy unscoped callbacks are rejected.
+    bool applyParamsEdit(Player& op, RoomParamsEditVm const& vm, std::string& outError, uint64_t formToken = 0);
 
     bool save(
         Player&                                                  op,
@@ -68,12 +79,14 @@ public:
 private:
     SetupSessionManager() = default;
 
-    void equipSetupToolbar(Player& op) const;
-    bool handleToolAction(Player& op, std::string const& action, std::optional<BlockPos> clickedBlock, uint64_t currentTick);
+    void equipSetupToolbar(Player& op, GameModeType mode) const;
+    bool handleToolAction(Player& op, BlockPos const* clickedBlock, uint64_t currentTick, bool leftClick = false);
+    void openSettingsForm(Player& op, SetupDraftSession& sess);
     void pushUndo(SetupDraftSession& sess);
     void refreshVisuals(SetupDraftSession const& sess);
 
     std::unordered_map<std::string, SetupDraftSession> mSessions;
+    uint64_t                                          mNextParamsFormToken = 0;
 };
 
 } // namespace gamemod_tacz

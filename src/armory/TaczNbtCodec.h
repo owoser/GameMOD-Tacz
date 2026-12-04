@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -41,14 +42,15 @@ inline constexpr std::string_view kItemLockKey      = "minecraft:item_lock";
 [[nodiscard]] bool isTaczAttachment(ItemStackBase const& stack, TaczConfig const& cfg = {});
 [[nodiscard]] bool isTaczAmmo(ItemStackBase const& stack, TaczConfig const& cfg = {});
 [[nodiscard]] bool isTaczAmmoBox(ItemStackBase const& stack, TaczConfig const& cfg = {});
+[[nodiscard]] int readAmmoBoxRounds(ItemStackBase const& stack);
 
-[[nodiscard]] std::optional<std::string> composeCustomizedGun(
-    std::string const&                                   baseGunNbtB64,
-    std::array<std::string, kAttachmentSlotCount> const& targetAttachmentIds,
-    std::vector<ArmoryItem> const&                       armoryItems,
-    std::string const&                                   fireModeOverride,
-    std::string&                                         outError
-);
+// Native TaCZ layout: retain Bedrock's complete saved stack and add TaCZ's Java-style id.
+[[nodiscard]] std::unique_ptr<CompoundTag> serializeInstalledAttachment(ItemStack const& stack);
+[[nodiscard]] std::string selectedAdapter(CompoundTag const& gunTag, AttachmentSlot slot);
+void fillMagazine(ItemStack& stack, int capacity, bool chambered, std::string const& fireMode);
+void clearInstalledAttachments(ItemStack& stack);
+// Matches the configured native IDs even when their NBT is absent/malformed.
+[[nodiscard]] bool isTaczItemType(ItemStackBase const& stack, TaczConfig const& cfg = {});
 
 [[nodiscard]] ItemStack createAmmoBox(
     std::string const& ammoId,

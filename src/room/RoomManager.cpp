@@ -500,16 +500,6 @@ template <class T>
     return valid;
 }
 
-[[nodiscard]] bool hasWaitingToolbar(RoomState state) {
-    return state == RoomState::Waiting || state == RoomState::Preparing || state == RoomState::Countdown;
-}
-
-[[nodiscard]] bool restoreStandaloneSandbox(Player& player, std::string& error) {
-    auto& store = PlayerSnapshotStore::getInstance();
-    if (!store.hasActiveSnapshot(player.getUuid().asString())) return true;
-    return store.restoreSnapshot(player, true, ConfigManager::getInstance().get().globalLobby, error);
-}
-
 constexpr float kLobbyProtectRadius  = 16.0f;
 constexpr float kGatherProtectRadius = 8.0f;
 constexpr float kSpawnProtectRadius  = 8.0f;
@@ -582,10 +572,7 @@ bool RoomManager::quitRoom(Player& player, std::string& outError) {
     if (!room) {
         mPlayerToRoom.erase(uuid);
         auto& sandbox = GunsmithSandbox::getInstance();
-        if (sandbox.isInSandbox(uuid)) {
-            sandbox.cancelAndExit(player);
-            return restoreStandaloneSandbox(player, outError);
-        }
+        if (sandbox.isInSandbox(uuid)) return sandbox.cancelAndExit(player, outError);
         outError = "你当前不在房间中";
         return false;
     }
@@ -596,39 +583,18 @@ bool RoomManager::quitRoom(Player& player, std::string& outError) {
 
 void RoomManager::onPlayerDisconnect(Player& player) {
     auto const uuid = player.getUuid().asString();
+    GunsmithSandbox::getInstance().onPlayerDisconnect(player);
     if (auto* room = findPlayerRoom(uuid)) {
         std::string error;
         // Preserve the ACTIVE snapshot for the join-time recovery path.
         room->removePlayer(uuid, nullptr, currentLevel(), false, mServerTick, error);
-    } else {
-        auto& sandbox = GunsmithSandbox::getInstance();
-        if (sandbox.isInSandbox(uuid)) sandbox.forceAbortByUuid(uuid, nullptr);
     }
     mPlayerToRoom.erase(uuid);
 }
 
 void RoomManager::onServerTick(Level& level) {
     ++mServerTick;
-    GunsmithSandbox::getInstance().tickTimeouts(
-        level,
-        mServerTick,
-        ConfigManager::getInstance().get().loadout.sandboxTimeoutSec,
-        [this](Player& player) {
-            auto const uuid = player.getUuid().asString();
-            if (auto* room = findPlayerRoom(uuid)) {
-                if (auto* member = room->findPlayer(uuid)) {
-                    member->inGunsmithSandbox = false;
-                    if (hasWaitingToolbar(room->state())) room->giveWaitingToolbar(player, *member);
-                }
-            } else {
-                std::string error;
-                if (!restoreStandaloneSandbox(player, error)) {
-                    logger().error("改枪沙盒超时后无法恢复玩家 {} 的快照: {}", player.getRealName(), error);
-                    player.sendMessage("§c[GameMOD] 背包快照恢复失败，请重新登录以重试。");
-                }
-            }
-        }
-    );
+    GunsmithSandbox::getInstance().tickTimeouts(level, mServerTick, ConfigManager::getInstance().get().loadout.sandboxTimeoutSec);
     for (auto& entry : mRooms) entry.second->tick(level, mServerTick);
     // Match end, AFK and admin controls can remove membership directly in Room.
     std::erase_if(mPlayerToRoom, [this](auto const& member) {
@@ -651,6 +617,38 @@ bool RoomManager::isPointInAnyProtectedArea(int dim, float x, float y, float z) 
         for (auto const role : {PointRole::RedSpawn, PointRole::BlueSpawn, PointRole::NeutralSpawn}) {
             for (auto const& spawn : room.getRolePoints(role)) {
                 if (withinRadius(spawn, point, kSpawnProtectRadius)) return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool RoomManager::blastMayReachProtectedArea(int dim, float x, float y, float z, float radius) const {
+    // BDS advances blast rays past the nominal power radius. Use a conservative envelope,
+    // including fire on adjacent blocks. Unreasonable pack radii do not get a terrain pass.
+    if (!std::isfinite(radius) || radius < 0 || radius > 128) return true;
+    double const reach = static_cast<double>(radius) * 4.0 + 2.0;
+    auto const intersectsProtectSphere = [&](Location const& p, double protectedRadius) {
+        return p.dimension == dim && std::abs(static_cast<double>(p.x) - x) <= reach + protectedRadius
+            && std::abs(static_cast<double>(p.y) - y) <= reach + protectedRadius
+            && std::abs(static_cast<double>(p.z) - z) <= reach + protectedRadius;
+    };
+    auto const& lobby = ConfigManager::getInstance().get().globalLobby;
+    if (lobby.configured && lobby.protectLobby && intersectsProtectSphere(lobby.spawn, kLobbyProtectRadius)) return true;
+    for (auto const& entry : mRooms) {
+        auto const& room = entry.second->config();
+        if (!room.enabled) continue;
+        if (room.gatherPoint && intersectsProtectSphere(*room.gatherPoint, kGatherProtectRadius)) return true;
+        if (auto const& b = room.bounds; b.enabled) {
+            if (b.dimension == dim
+                && x + reach >= std::min(b.minX, b.maxX) && x - reach <= std::max(b.minX, b.maxX)
+                && y + reach >= std::min(b.minY, b.maxY) && y - reach <= std::max(b.minY, b.maxY)
+                && z + reach >= std::min(b.minZ, b.maxZ) && z - reach <= std::max(b.minZ, b.maxZ)) return true;
+            continue;
+        }
+        for (auto const role : {PointRole::RedSpawn, PointRole::BlueSpawn, PointRole::NeutralSpawn}) {
+            for (auto const& spawn : room.getRolePoints(role)) {
+                if (intersectsProtectSphere(spawn, kSpawnProtectRadius)) return true;
             }
         }
     }
@@ -694,9 +692,8 @@ void RoomManager::shutdownAll(Level* level) {
         level->forEachPlayer(std::function<bool(Player&)>{[](Player& player) {
             auto& sandbox = GunsmithSandbox::getInstance();
             if (sandbox.isInSandbox(player.getUuid().asString())) {
-                sandbox.cancelAndExit(player);
                 std::string error;
-                if (!restoreStandaloneSandbox(player, error)) {
+                if (!sandbox.forceAbortByUuid(player.getUuid().asString(), &player, &error)) {
                     logger().error("改枪沙盒卸载时无法恢复玩家 {} 的快照: {}", player.getRealName(), error);
                     player.sendMessage("§c[GameMOD] 背包快照恢复失败，请重新登录以重试。");
                 }

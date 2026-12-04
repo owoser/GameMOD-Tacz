@@ -16,10 +16,12 @@ class Player;
 namespace gamemod_tacz {
 
 class SqliteDb;
+namespace TaczAdapter { struct AmmoReward; }
 
 class Room {
 public:
     explicit Room(RoomConfig config, SqliteDb* db = nullptr);
+    ~Room();
 
     [[nodiscard]] RoomConfig const& config() const noexcept { return mConfig; }
     [[nodiscard]] RoomConfig&       mutableConfig() noexcept { return mConfig; }
@@ -59,7 +61,10 @@ public:
     void giveWaitingToolbar(Player& player, RoomPlayer const& rp) const;
     void equipRespawnSwitchToolbar(Player& player) const;
 
-    // Combat integration hooks
+    // Objective and combat integration hooks
+    bool interactObjective(Player& player, uint64_t currentTick, std::string& outError);
+    [[nodiscard]] bool canPlayerFight(RoomPlayer const& participant) const noexcept;
+    [[nodiscard]] uint64_t combatEpoch() const noexcept;
     void recordDamage(std::string const& victimUuid, std::string const& attackerUuid, float damage, uint64_t currentTick);
     void clearSpawnProtection(std::string const& uuid);
     void markPlayerActive(std::string const& uuid, uint64_t currentTick);
@@ -69,7 +74,8 @@ public:
         Player*            killer,
         bool               headshot,
         std::string const& weaponName,
-        uint64_t           currentTick
+        uint64_t           currentTick,
+        TaczAdapter::AmmoReward const* ammoReward = nullptr
     );
 
     // Status & ViewModel builders
@@ -85,27 +91,38 @@ public:
 private:
     [[nodiscard]] bool allReadyAndBalanced() const noexcept;
     [[nodiscard]] TeamId pickBalancedTeam() const noexcept;
-    void                 autoAssignUnreadyPlayers(Level& level);
+    [[nodiscard]] bool   autoAssignUnreadyPlayers(Level& level);
     void                 enterPreparing(uint64_t currentTick);
     void                 enterCountdown(Level& level, uint64_t currentTick, bool triggeredByTimeout);
     void                 beginMatch(Level& level, uint64_t currentTick);
-    void                 spawnPlayerIntoMatch(Level& level, Player& player, RoomPlayer& rp, uint64_t currentTick);
+    void                 spawnPlayerIntoMatch(Level& level, Player& player, RoomPlayer& rp, uint64_t currentTick, bool newRound = false);
+    void                 tickMode(Level& level, uint64_t currentTick);
+    [[nodiscard]] bool   spawnSearchRound(Level& level, uint64_t currentTick);
+    [[nodiscard]] bool   hasRequiredTeams() const noexcept;
+    [[nodiscard]] bool   isEligibleParticipant(TeamId team) const noexcept;
+    [[nodiscard]] bool   areOpponents(RoomPlayer const& a, RoomPlayer const& b) const noexcept;
+    [[nodiscard]] float  matchProgress(uint64_t currentTick) const noexcept;
+    [[nodiscard]] ModeHudInfo modeHudInfo(RoomPlayer const& rp, uint64_t currentTick) const;
     void                 beginEnding(Level& level, MatchOutcome const& outcome, uint64_t currentTick);
     void                 finishEndingAndReset(Level& level);
     void                 refreshAllHuds(Level& level, uint64_t currentTick);
     void                 refreshPlayerHud(Player& player, RoomPlayer const& rp, uint64_t currentTick);
-    [[nodiscard]] std::vector<Location> collectAliveEnemyLocations(Level& level, TeamId myTeam) const;
+    [[nodiscard]] std::vector<Player const*> collectAliveEnemies(Level& level, RoomPlayer const& participant) const;
 
+    struct ModeState;
     RoomConfig                                 mConfig;
     SqliteDb*                                  mDb = nullptr;
     RoomState                                  mState = RoomState::Waiting;
-    std::unique_ptr<IGameMode>                 mMode;
+    std::unique_ptr<ModeState>                  mMode;
     std::unordered_map<std::string, RoomPlayer> mPlayers;
+    // FFA keeps departed entrants' score identity and stats until the match ends.
+    std::unordered_map<std::string, RoomPlayer> mDepartedPlayers;
 
     uint64_t    mStateEnteredTick          = 0;
     uint64_t    mWaitTimeoutRemainingTicks = 0;
     uint64_t    mCountdownRemainingTicks   = 0;
     uint64_t    mMatchStartTick            = 0;
+    uint64_t    mMembershipGeneration    = 0;
     uint64_t    mEndingRemainingTicks      = 0;
     uint64_t    mEmptyTeamSinceTick        = 0;
     uint64_t    mLastHudRefreshTick        = 0;
@@ -113,6 +130,8 @@ private:
     int         mLastAnnouncedCountdownSec = -1;
     bool        mCountdownTriggeredByTimeout = false;
     TeamId      mLastWinner                = TeamId::None;
+    bool        mLastAborted               = false;
+    std::string mLastWinnerName;
     std::string mLastMvpName;
 };
 

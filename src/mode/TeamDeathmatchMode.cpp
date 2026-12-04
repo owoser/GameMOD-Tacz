@@ -13,12 +13,11 @@ void TeamDeathmatchMode::reset() {
 
 void TeamDeathmatchMode::onMatchStart(RoomConfig const&) { reset(); }
 
-void TeamDeathmatchMode::onKill(
-    RoomConfig const&,
-    RoomPlayer*                     killer,
-    RoomPlayer&                     victim,
+void recordKillStats(
+    RoomPlayer* killer,
+    RoomPlayer& victim,
     std::vector<RoomPlayer*> const& assisters,
-    bool                            headshot
+    bool headshot
 ) {
     victim.stats.deaths += 1;
     victim.stats.streak  = 0;
@@ -30,18 +29,6 @@ void TeamDeathmatchMode::onKill(
         if (headshot) {
             killer->stats.headshots += 1;
         }
-        if (killer->team == TeamId::Red) {
-            mRedScore += 1;
-        } else if (killer->team == TeamId::Blue) {
-            mBlueScore += 1;
-        }
-    } else {
-        // Suicide / environmental death awards a point to the opposing team in TDM
-        if (victim.team == TeamId::Red) {
-            mBlueScore += 1;
-        } else if (victim.team == TeamId::Blue) {
-            mRedScore += 1;
-        }
     }
 
     for (RoomPlayer* assister : assisters) {
@@ -49,6 +36,26 @@ void TeamDeathmatchMode::onKill(
         if (killer && assister->uuid == killer->uuid) continue;
         if (assister->uuid == victim.uuid) continue;
         assister->stats.assists += 1;
+    }
+}
+
+void TeamDeathmatchMode::onKill(
+    RoomConfig const&,
+    RoomPlayer* killer,
+    RoomPlayer& victim,
+    std::vector<RoomPlayer*> const& assisters,
+    bool headshot
+) {
+    bool const other = killer && killer->uuid != victim.uuid;
+    auto* credited = other && killer->team != victim.team ? killer : nullptr;
+    recordKillStats(credited, victim, assisters, headshot && credited);
+    if (credited) {
+        if (credited->team == TeamId::Red) ++mRedScore;
+        else if (credited->team == TeamId::Blue) ++mBlueScore;
+    } else if (!other) {
+        // Preserve TDM's existing environmental/suicide scoring.
+        if (victim.team == TeamId::Red) ++mBlueScore;
+        else if (victim.team == TeamId::Blue) ++mRedScore;
     }
 }
 
@@ -97,13 +104,14 @@ std::optional<Location> TeamDeathmatchMode::selectRespawnLocation(
     RoomConfig const&            cfg,
     TeamId                       team,
     std::vector<Location> const& aliveEnemies,
-    uint64_t                     currentTick
+    uint64_t                     currentTick,
+    std::span<SpawnExposure const> exposure
 ) {
     PointRole const role     = (team == TeamId::Blue) ? PointRole::BlueSpawn : PointRole::RedSpawn;
     auto const&     spawns   = cfg.getRolePoints(role);
     auto&           selector = (team == TeamId::Blue) ? mBlueSelector : mRedSelector;
 
-    auto const idx = selector.selectBestIndex(spawns, aliveEnemies, currentTick);
+    auto const idx = selector.selectBestIndex(spawns, aliveEnemies, currentTick, {}, exposure);
     if (!idx || *idx >= spawns.size()) {
         return std::nullopt;
     }
@@ -128,7 +136,7 @@ float TeamDeathmatchMode::getProgressRatio(RoomConfig const& cfg, int elapsedSec
     return std::clamp(std::max(scoreRatio, timeRatio), 0.0f, 1.0f);
 }
 
-MvpSummary TeamDeathmatchMode::computeMvp(std::unordered_map<std::string, RoomPlayer> const& players) const {
+MvpSummary computeMatchMvp(std::unordered_map<std::string, RoomPlayer> const& players) {
     MvpSummary best{};
     bool       hasBest   = false;
     int        bestScore = -1000000;
@@ -149,10 +157,8 @@ MvpSummary TeamDeathmatchMode::computeMvp(std::unordered_map<std::string, RoomPl
     return best;
 }
 
-std::unique_ptr<IGameMode> createGameMode(GameModeType) {
-    // Phase 1 implements TeamDeathmatch; future modes (Domination, SearchAndDestroy, FreeForAll)
-    // plug in cleanly here via the IGameMode strategy interface.
-    return std::make_unique<TeamDeathmatchMode>();
+MvpSummary TeamDeathmatchMode::computeMvp(std::unordered_map<std::string, RoomPlayer> const& players) const {
+    return computeMatchMvp(players);
 }
 
 } // namespace gamemod_tacz

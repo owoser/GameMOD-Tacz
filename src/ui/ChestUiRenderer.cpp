@@ -1,6 +1,7 @@
 #include "ui/ChestUiRenderer.h"
 
 #include "core/Config.h"
+#include "core/Logger.h"
 #include "integration/HologramLibFacade.h"
 
 #include "hologramlib/HologramLib.h"
@@ -11,7 +12,6 @@
 #include "mc/world/level/Level.h"
 
 #include <algorithm>
-#include <chrono>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -155,24 +155,6 @@ resolveWeaponIcon(std::string const& iconItemId, std::string const& subCategory,
     }
 }
 
-[[nodiscard]] Player* resolveOnlinePlayer(std::string const& playerName, std::string const& playerUuid) {
-    auto level = ll::service::getLevel();
-    if (!level) {
-        return nullptr;
-    }
-    if (!playerName.empty()) {
-        if (Player* p = level->getPlayer(playerName); p != nullptr) {
-            return p;
-        }
-    }
-    if (!playerUuid.empty()) {
-        if (auto parsed = mce::UUID::tryFromString(playerUuid); parsed.has_value()) {
-            return level->getPlayer(*parsed);
-        }
-    }
-    return nullptr;
-}
-
 [[nodiscard]] std::vector<CustomSlotSummaryVm> normalizeFiveCustomSlots(std::vector<CustomSlotSummaryVm> const& src) {
     std::vector<CustomSlotSummaryVm> result;
     result.reserve(5);
@@ -207,6 +189,10 @@ ChestUiRenderer::~ChestUiRenderer() {
 }
 
 void ChestUiRenderer::initialize() {
+    {
+        std::lock_guard lock(mMutex);
+        mActive = true;
+    }
     (void)ensureClickListenerRegistered();
 }
 
@@ -215,6 +201,7 @@ void ChestUiRenderer::shutdown() {
     std::vector<std::int64_t>  menuIds;
     {
         std::lock_guard<std::mutex> lock(mMutex);
+        mActive             = false;
         token               = mClickListenerToken;
         mClickListenerToken = 0;
         menuIds.reserve(mSessions.size());
@@ -260,6 +247,11 @@ void ChestUiRenderer::setRenameHandler(RenameHandler handler) {
     mRenameHandler = std::move(handler);
 }
 
+void ChestUiRenderer::setPreviewHandler(PreviewHandler handler) {
+    std::lock_guard lock(mMutex);
+    mPreviewHandler = std::move(handler);
+}
+
 std::shared_ptr<UiActionCallbacks const> ChestUiRenderer::getCallbacks() const {
     CallbackProvider                         provider;
     std::shared_ptr<UiActionCallbacks const> direct;
@@ -277,9 +269,8 @@ std::shared_ptr<UiActionCallbacks const> ChestUiRenderer::getCallbacks() const {
 bool ChestUiRenderer::ensureClickListenerRegistered() {
     {
         std::lock_guard<std::mutex> lock(mMutex);
-        if (mClickListenerToken != 0) {
-            return true;
-        }
+        if (!mActive) return false;
+        if (mClickListenerToken != 0) return true;
     }
 
     auto* menuApi = HologramLibFacade::getInstance().containerMenus();
@@ -299,25 +290,21 @@ bool ChestUiRenderer::ensureClickListenerRegistered() {
         return false;
     }
 
-    bool duplicate = false;
+    bool active = false;
     {
-        std::lock_guard<std::mutex> lock(mMutex);
-        if (mClickListenerToken == 0) {
+        std::lock_guard lock(mMutex);
+        active = mActive;
+        if (mActive && mClickListenerToken == 0) {
+            HologramLibFacade::getInstance().trackClickListener(token);
             mClickListenerToken = token;
-        } else {
-            duplicate = true;
+            return true;
         }
     }
-    if (duplicate) {
-        try {
-            (void)menuApi->removeClickListener(token);
-        } catch (...) {
-        }
-        return true;
+    try {
+        (void)menuApi->removeClickListener(token);
+    } catch (...) {
     }
-
-    HologramLibFacade::getInstance().trackClickListener(token);
-    return true;
+    return active;
 }
 
 bool ChestUiRenderer::openOrUpdateMenu(
@@ -349,56 +336,12 @@ bool ChestUiRenderer::openOrUpdateMenu(
     }
 
     std::string const playerName = player.getRealName();
+    if (playerName.empty() || player.getUuid() == mce::UUID{}) return false;
     std::string const playerUuid = player.getUuid().asString();
 
-    int64_t existingMenuId = -1;
-    int     existingRows   = 0;
-    {
-        std::lock_guard<std::mutex> lock(mMutex);
-        if (auto const it = mSessions.find(playerName); it != mSessions.end()) {
-            existingMenuId = it->second.menuId;
-            existingRows   = it->second.rows;
-        }
-    }
-
-    if (existingMenuId >= 0) {
-        bool stillOpen = false;
-        try {
-            stillOpen = menuApi->isOpen(existingMenuId);
-        } catch (...) {
-            stillOpen = false;
-        }
-
-        if (stillOpen && existingRows == spec.rows) {
-            bool updated = false;
-            try {
-                updated = menuApi->update(existingMenuId, spec);
-            } catch (...) {
-                updated = false;
-            }
-            if (updated) {
-                std::lock_guard<std::mutex> lock(mMutex);
-                ActiveMenuSession&          session = mSessions[playerName];
-                session.menuId                      = existingMenuId;
-                session.revision                    = ++mNextRevision;
-                session.rows                        = spec.rows;
-                session.screen                      = screen;
-                session.playerUuid                  = playerUuid;
-                session.slotActions                 = std::move(slotActions);
-                return true;
-            }
-        }
-
-        // Different row count or stale/non-updatable menu: close old menu cleanly before opening new one.
-        (void)HologramLibFacade::getInstance().closeTrackedMenu(existingMenuId);
-        {
-            std::lock_guard<std::mutex> lock(mMutex);
-            if (auto const it = mSessions.find(playerName);
-                it != mSessions.end() && it->second.menuId == existingMenuId) {
-                mSessions.erase(it);
-            }
-        }
-    }
+    // Click events identify the container but not a page revision. Do not reuse a
+    // container for new slot actions: late clicks could trigger the new page.
+    closeForPlayerName(playerName);
 
     int64_t newMenuId = -1;
     try {
@@ -411,19 +354,24 @@ bool ChestUiRenderer::openOrUpdateMenu(
         return false;
     }
 
-    HologramLibFacade::getInstance().trackMenu(newMenuId, playerName);
+    auto& facade = HologramLibFacade::getInstance();
     {
-        std::lock_guard<std::mutex> lock(mMutex);
-        ActiveMenuSession           session;
-        session.menuId        = newMenuId;
-        session.revision      = ++mNextRevision;
-        session.rows          = spec.rows;
-        session.screen        = screen;
-        session.playerUuid    = playerUuid;
-        session.slotActions   = std::move(slotActions);
-        mSessions[playerName] = std::move(session);
+        std::lock_guard lock(mMutex);
+        if (mActive) {
+            facade.trackMenu(newMenuId, playerName);
+            ActiveMenuSession session;
+            session.menuId        = newMenuId;
+            session.revision      = ++mNextRevision;
+            session.rows          = spec.rows;
+            session.screen        = screen;
+            session.playerUuid    = playerUuid;
+            session.slotActions   = std::move(slotActions);
+            mSessions[playerName] = std::move(session);
+            return true;
+        }
     }
-    return true;
+    (void)facade.closeTrackedMenu(newMenuId);
+    return false;
 }
 
 void ChestUiRenderer::handleClickEvent(hologramlib::ContainerClickEvent const& ev) {
@@ -451,55 +399,49 @@ void ChestUiRenderer::handleClickEvent(hologramlib::ContainerClickEvent const& e
         return;
     }
 
-    SlotAction  action;
-    std::string playerUuid;
-    uint64_t    expectedRevision = 0;
+    std::uint64_t expectedRevision = 0;
     {
-        std::lock_guard<std::mutex> lock(mMutex);
-        auto const                  it = mSessions.find(ev.playerName);
-        if (it == mSessions.end() || it->second.menuId != ev.menuId) {
+        std::lock_guard lock(mMutex);
+        auto const it = mSessions.find(ev.playerName);
+        if (!mActive || it == mSessions.end() || it->second.menuId != ev.menuId
+            || !it->second.slotActions.contains(ev.slot)) {
             return;
         }
-        auto const actIt = it->second.slotActions.find(ev.slot);
-        if (actIt == it->second.slotActions.end() || !actIt->second) {
-            return;
-        }
-        action           = actIt->second;
-        playerUuid       = it->second.playerUuid;
         expectedRevision = it->second.revision;
     }
 
-    std::string const playerName     = ev.playerName;
-    int64_t const     expectedMenuId = ev.menuId;
-
     ll::thread::ServerThreadExecutor::getDefault().execute(
-        [this, playerName, playerUuid, expectedMenuId, expectedRevision, action = std::move(action)]() {
+        [this, playerName = ev.playerName, menuId = ev.menuId, slot = ev.slot, expectedRevision] {
+            SlotAction action;
+            std::string playerUuid;
             {
-                std::lock_guard<std::mutex> lock(mMutex);
-                auto const                  it = mSessions.find(playerName);
-                if (it == mSessions.end() || it->second.menuId != expectedMenuId
+                std::lock_guard lock(mMutex);
+                auto const it = mSessions.find(playerName);
+                if (!mActive || it == mSessions.end() || it->second.menuId != menuId
                     || it->second.revision != expectedRevision) {
                     return;
                 }
+                action     = it->second.slotActions.at(slot);
+                playerUuid = it->second.playerUuid;
             }
 
-            Player* player = resolveOnlinePlayer(playerName, playerUuid);
-            if (player == nullptr) {
-                return;
-            }
-            try {
-                action(*player);
-            } catch (...) {
-            }
+            auto const uuid = mce::UUID::tryFromString(playerUuid);
+            auto       level = ll::service::getLevel();
+            if (!level || !uuid || *uuid == mce::UUID{}) return;
+            auto* player = level->getPlayer(*uuid);
+            if (!player || player->getUuid() != *uuid || player->getRealName() != playerName) return;
+
+            auto* menus = HologramLibFacade::getInstance().containerMenus();
+            if (menus && menus->isOpen(menuId) && action) action(*player);
         }
     );
 }
 
 void ChestUiRenderer::closeForPlayer(Player& player) {
-    closeForPlayerName(player.getRealName());
+    closeForPlayerName(player.getRealName(), player.getUuid().asString());
 }
 
-void ChestUiRenderer::closeForPlayerName(std::string const& playerName) {
+void ChestUiRenderer::closeForPlayerName(std::string const& playerName, std::string const& expectedUuid) {
     if (playerName.empty()) {
         return;
     }
@@ -507,7 +449,8 @@ void ChestUiRenderer::closeForPlayerName(std::string const& playerName) {
     int64_t menuId = -1;
     {
         std::lock_guard<std::mutex> lock(mMutex);
-        if (auto const it = mSessions.find(playerName); it != mSessions.end()) {
+        if (auto const it = mSessions.find(playerName);
+            it != mSessions.end() && (expectedUuid.empty() || it->second.playerUuid == expectedUuid)) {
             menuId = it->second.menuId;
             mSessions.erase(it);
         }
@@ -519,19 +462,12 @@ void ChestUiRenderer::closeForPlayerName(std::string const& playerName) {
 }
 
 bool ChestUiRenderer::hasActiveMenu(Player const& player) const {
-    return hasActiveMenuByName(player.getRealName());
-}
-
-bool ChestUiRenderer::hasActiveMenuByName(std::string const& playerName) const {
-    if (playerName.empty()) {
-        return false;
-    }
-
+    auto const playerUuid = player.getUuid().asString();
     int64_t menuId = -1;
     {
-        std::lock_guard<std::mutex> lock(mMutex);
-        auto const                  it = mSessions.find(playerName);
-        if (it == mSessions.end()) {
+        std::lock_guard lock(mMutex);
+        auto const it = mSessions.find(player.getRealName());
+        if (it == mSessions.end() || it->second.playerUuid != playerUuid) {
             return false;
         }
         menuId = it->second.menuId;
@@ -551,7 +487,8 @@ bool ChestUiRenderer::hasActiveMenuByName(std::string const& playerName) const {
     }
 }
 
-bool ChestUiRenderer::openPreviewChest(Player& player, BlockLocation const& loc, std::string const& title) {
+bool ChestUiRenderer::canOpenPreview(Player& player) {
+    if (player.getUuid() == mce::UUID{} || player.getRealName().empty()) return false;
     if (!ConfigManager::getInstance().get().hologramLib.enableContainerPreview) {
         player.sendMessage("§e[提示] 容器实物预览功能当前已在配置中禁用。");
         return false;
@@ -562,39 +499,61 @@ bool ChestUiRenderer::openPreviewChest(Player& player, BlockLocation const& loc,
         return false;
     }
 
-    std::string const playerName = player.getRealName();
-    std::string const playerUuid = player.getUuid().asString();
-    std::string const finalTitle = title.empty() ? "装备实物预览 (只读)" : title;
-
-    closeForPlayerName(playerName);
-
-    // Wait ~2 ticks (100ms) so the client finishes closing IContainerMenu before receiving IContainerPreview.
-    (void)ll::thread::ServerThreadExecutor::getDefault().executeAfter(
-        [playerName, playerUuid, loc, finalTitle]() {
-            Player* p = resolveOnlinePlayer(playerName, playerUuid);
-            if (p == nullptr) {
-                return;
-            }
-            auto* previewApi = HologramLibFacade::getInstance().containerPreview();
-            if (previewApi == nullptr) {
-                return;
-            }
-            int64_t previewId = -1;
-            try {
-                previewId = previewApi->preview(p->getRealName(), loc.dimension, loc.x, loc.y, loc.z, finalTitle);
-            } catch (...) {
-                previewId = -1;
-            }
-            if (previewId < 0) {
-                p->sendMessage("§c[提示] 无法打开实物预览箱（目标容器未加载或坐标无效）。");
-            }
-        },
-        std::chrono::milliseconds(100)
-    );
-    return true;
+    return ensureClickListenerRegistered();
 }
 
-void ChestUiRenderer::openRenameFormDelayed(Player& player, int slotIndex, std::string const& currentName) {
+void ChestUiRenderer::showPreviewChest(Player& player, BlockLocation const& loc, std::string const& title) {
+    if (!canOpenPreview(player)) return;
+    auto& facade = HologramLibFacade::getInstance();
+    auto* previewApi = facade.containerPreview();
+    if (!previewApi) return;
+
+    auto const playerName = player.getRealName();
+    auto const playerUuid = player.getUuid().asString();
+    closeForPlayerName(playerName);
+    int64_t previewId = -1;
+    try {
+        previewId = previewApi->preview(
+            playerName, loc.dimension, loc.x, loc.y, loc.z, title.empty() ? "装备实物预览 (只读)" : title
+        );
+    } catch (std::exception const& ex) {
+        logger().warn("Container preview at dim {} ({}, {}, {}) raised: {}", loc.dimension, loc.x, loc.y, loc.z, ex.what());
+    } catch (...) {
+        logger().warn("Container preview at dim {} ({}, {}, {}) raised an unknown exception", loc.dimension, loc.x, loc.y, loc.z);
+    }
+    if (previewId < 0) {
+        logger().warn("Container preview at dim {} ({}, {}, {}) returned {}", loc.dimension, loc.x, loc.y, loc.z, previewId);
+        player.sendMessage("§c[提示] 无法打开实物预览箱（目标容器未加载或坐标无效）。");
+        return;
+    }
+
+    // HologramLib creates previews in the same virtual-menu manager as containerMenus().
+    {
+        std::lock_guard lock(mMutex);
+        if (mActive) {
+            facade.trackMenu(previewId, playerName);
+            ActiveMenuSession session;
+            session.menuId        = previewId;
+            session.revision      = ++mNextRevision;
+            session.screen        = ScreenKind::Preview;
+            session.playerUuid    = playerUuid;
+            mSessions[playerName] = std::move(session);
+            return;
+        }
+    }
+    (void)facade.closeTrackedMenu(previewId);
+}
+
+void ChestUiRenderer::requestPreviewChest(Player& player, BlockLocation const& loc, std::string const& title) {
+    PreviewHandler handler;
+    {
+        std::lock_guard lock(mMutex);
+        handler = mPreviewHandler;
+    }
+    if (handler) (void)handler(player, loc, title);
+}
+
+void ChestUiRenderer::requestRenameForm(Player& player, int slotIndex, std::string const& currentName) {
     RenameHandler handler;
     {
         std::lock_guard<std::mutex> lock(mMutex);
@@ -605,23 +564,7 @@ void ChestUiRenderer::openRenameFormDelayed(Player& player, int slotIndex, std::
         return;
     }
 
-    std::string const playerName = player.getRealName();
-    std::string const playerUuid = player.getUuid().asString();
-    closeForPlayerName(playerName);
-
-    (void)ll::thread::ServerThreadExecutor::getDefault().executeAfter(
-        [playerName, playerUuid, slotIndex, currentName, handler = std::move(handler)]() {
-            Player* p = resolveOnlinePlayer(playerName, playerUuid);
-            if (p == nullptr) {
-                return;
-            }
-            try {
-                handler(*p, slotIndex, currentName);
-            } catch (...) {
-            }
-        },
-        std::chrono::milliseconds(100)
-    );
+    handler(player, slotIndex, currentName);
 }
 
 hologramlib::ContainerMenuItem ChestUiRenderer::makeReadyToggleItem(
@@ -656,7 +599,8 @@ bool ChestUiRenderer::updateWaitingHubReadySlot(Player& player, bool ready, int 
     {
         std::lock_guard<std::mutex> lock(mMutex);
         auto const                  it = mSessions.find(playerName);
-        if (it == mSessions.end() || it->second.screen != ScreenKind::WaitingHub || it->second.menuId < 0) {
+        if (it == mSessions.end() || it->second.playerUuid != player.getUuid().asString()
+            || it->second.screen != ScreenKind::WaitingHub || it->second.menuId < 0) {
             return false;
         }
         menuId   = it->second.menuId;
@@ -684,7 +628,8 @@ bool ChestUiRenderer::updateSlotItem(Player& player, int slot, hologramlib::Cont
     {
         std::lock_guard<std::mutex> lock(mMutex);
         auto const                  it = mSessions.find(playerName);
-        if (it == mSessions.end() || it->second.menuId < 0) {
+        if (it == mSessions.end() || it->second.playerUuid != player.getUuid().asString()
+            || it->second.screen == ScreenKind::Preview || it->second.menuId < 0) {
             return false;
         }
         menuId = it->second.menuId;
@@ -710,10 +655,10 @@ bool ChestUiRenderer::updateSlotItem(Player& player, int slot, hologramlib::Cont
     }
 }
 
-void ChestUiRenderer::onPlayerDisconnect(std::string const& playerName) {
-    closeForPlayerName(playerName);
-    std::lock_guard<std::mutex> lock(mMutex);
-    mSettingsOrigins.erase(playerName);
+void ChestUiRenderer::onPlayerDisconnect(std::string const& playerName, std::string const& uuid) {
+    closeForPlayerName(playerName, uuid);
+    std::lock_guard lock(mMutex);
+    mSettingsOrigins.erase(uuid);
 }
 
 // ---------------------------------------------------------------------------
@@ -824,7 +769,7 @@ void ChestUiRenderer::showRoomBrowser(Player& player, RoomBrowserVm const& vm) {
     actions[52] = [this](Player& p) {
         {
             std::lock_guard<std::mutex> lock(mMutex);
-            mSettingsOrigins[p.getRealName()] = SettingsOrigin::RoomBrowser;
+            mSettingsOrigins[p.getUuid().asString()] = SettingsOrigin::RoomBrowser;
         }
         if (auto cbs = getCallbacks(); cbs && cbs->onOpenSettings) {
             cbs->onOpenSettings(p);
@@ -868,24 +813,25 @@ void ChestUiRenderer::showWaitingHub(Player& player, WaitingHubVm const& vm) {
 
     std::unordered_map<int, SlotAction> actions;
 
-    // Slot 10: Team banner
-    spec.items[10] = makeItem(
-        "minecraft:banner",
-        "§l§e选择队伍",
-        {
-            "§7当前阵营: " + coloredTeamLabel(vm.team),
-            "§c红队: §f" + std::to_string(vm.redCount) + "/" + std::to_string(vm.maxPerTeam) + "  §8|  §9蓝队: §f"
-                + std::to_string(vm.blueCount) + "/" + std::to_string(vm.maxPerTeam),
-            "§e▶ 点击选择或切换队伍",
-        },
-        1,
-        teamBannerDamage(vm.team)
-    );
-    actions[10] = [this](Player& p) {
-        if (auto cbs = getCallbacks(); cbs && cbs->onOpenTeamSelect) {
-            cbs->onOpenTeamSelect(p);
-        }
-    };
+    if (isTeamMode(vm.mode)) {
+        spec.items[10] = makeItem(
+            "minecraft:banner",
+            "§l§e选择队伍",
+            {
+                "§7当前阵营: " + coloredTeamLabel(vm.team),
+                "§c红队: §f" + std::to_string(vm.redCount) + "/" + std::to_string(vm.maxPerTeam) + "  §8|  §9蓝队: §f"
+                    + std::to_string(vm.blueCount) + "/" + std::to_string(vm.maxPerTeam),
+                "§e▶ 点击选择或切换队伍",
+            },
+            1,
+            teamBannerDamage(vm.team)
+        );
+        actions[10] = [this](Player& p) {
+            if (auto cbs = getCallbacks(); cbs && cbs->onOpenTeamSelect) cbs->onOpenTeamSelect(p);
+        };
+    } else {
+        spec.items[10] = makeItem("minecraft:iron_sword", "§e个人死斗", {"§7无需选队，选好配装后即可准备"});
+    }
 
     // Slot 12: Loadout workbench
     spec.items[12] = makeItem(
@@ -937,7 +883,7 @@ void ChestUiRenderer::showWaitingHub(Player& player, WaitingHubVm const& vm) {
     actions[22] = [this](Player& p) {
         {
             std::lock_guard<std::mutex> lock(mMutex);
-            mSettingsOrigins[p.getRealName()] = SettingsOrigin::WaitingHub;
+            mSettingsOrigins[p.getUuid().asString()] = SettingsOrigin::WaitingHub;
         }
         if (auto cbs = getCallbacks(); cbs && cbs->onOpenSettings) {
             cbs->onOpenSettings(p);
@@ -957,7 +903,7 @@ void ChestUiRenderer::showWaitingHub(Player& player, WaitingHubVm const& vm) {
                 "§d▶ 点击打开实物预览箱",
             }
         );
-        actions[26] = [this, loc, previewTitle](Player& p) { (void)openPreviewChest(p, loc, previewTitle); };
+        actions[26] = [this, loc, previewTitle](Player& p) { requestPreviewChest(p, loc, previewTitle); };
     }
 
     if (!openOrUpdateMenu(player, ScreenKind::WaitingHub, std::move(spec), std::move(actions))) {
@@ -1153,7 +1099,7 @@ void ChestUiRenderer::showLoadoutCenterPage(Player& player, LoadoutCenterVm cons
                     {"§7打开只读模板箱查看真实 TaCZ 枪械与配件", "§d▶ 点击打开实物预览"}
                 );
                 actions[previewSlot] = [this, loc, previewTitle](Player& p) {
-                    (void)openPreviewChest(p, loc, previewTitle);
+                    requestPreviewChest(p, loc, previewTitle);
                 };
             }
         }
@@ -1285,7 +1231,7 @@ void ChestUiRenderer::showLoadoutCenterPage(Player& player, LoadoutCenterVm cons
         actions[53] = [this](Player& p) {
             {
                 std::lock_guard<std::mutex> lock(mMutex);
-                mSettingsOrigins[p.getRealName()] = SettingsOrigin::LoadoutCenter;
+                mSettingsOrigins[p.getUuid().asString()] = SettingsOrigin::LoadoutCenter;
             }
             if (auto cbs = getCallbacks(); cbs && cbs->onOpenSettings) {
                 cbs->onOpenSettings(p);
@@ -1595,7 +1541,7 @@ void ChestUiRenderer::showCustomEditor(Player& player, CustomEditorVm const& vm)
         {"§7当前名称: §f" + (vm.name.empty() ? ("方案 " + std::to_string(vm.slotIndex)) : vm.name), "§e▶ 点击弹出命名输入框"}
     );
     actions[34] = [this, slotIndex = vm.slotIndex, currentName = vm.name](Player& p) {
-        openRenameFormDelayed(p, slotIndex, currentName);
+        requestRenameForm(p, slotIndex, currentName);
     };
     spec.items[35] = makeFiller();
 
@@ -2015,7 +1961,7 @@ void ChestUiRenderer::showSettingsMenu(Player& player, PlayerSettingsVm const& v
     SettingsOrigin origin = SettingsOrigin::None;
     {
         std::lock_guard<std::mutex> lock(mMutex);
-        if (auto const it = mSettingsOrigins.find(player.getRealName()); it != mSettingsOrigins.end()) {
+        if (auto const it = mSettingsOrigins.find(player.getUuid().asString()); it != mSettingsOrigins.end()) {
             origin = it->second;
         }
     }

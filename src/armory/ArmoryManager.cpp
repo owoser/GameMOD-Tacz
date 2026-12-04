@@ -1,6 +1,8 @@
 #include "armory/ArmoryManager.h"
 
 #include "armory/TaczNbtCodec.h"
+#include "armory/TaczPackCatalog.h"
+#include "armory/WeaponProgression.h"
 #include "armory/WhitelistAuditor.h"
 #include "core/Config.h"
 #include "integration/TaczAdapter.h"
@@ -27,7 +29,6 @@ namespace {
 constexpr size_t kMaxTacticalPerLoadout = 6;
 constexpr int    kAmmoRegionStartSlot   = 9;
 constexpr int    kAmmoRegionEndSlot     = 17;
-constexpr int    kRoundsPerAmmoStack    = 60;
 
 [[nodiscard]] int64_t nowEpochSeconds() noexcept {
     using namespace std::chrono;
@@ -74,37 +75,6 @@ constexpr int    kRoundsPerAmmoStack    = 60;
     return out;
 }
 
-[[nodiscard]] std::optional<AttachmentSlot> inferAttachmentSlotFromId(std::string_view attId) noexcept {
-    auto const lower = detail::toAsciiLower(attId);
-    if (lower.empty()) {
-        return std::nullopt;
-    }
-    if (lower.find("scope") != std::string::npos || lower.find("sight") != std::string::npos
-        || lower.find("optic") != std::string::npos || lower.find("holo") != std::string::npos
-        || lower.find("reflex") != std::string::npos) {
-        return AttachmentSlot::Scope;
-    }
-    if (lower.find("muzzle") != std::string::npos || lower.find("silencer") != std::string::npos
-        || lower.find("suppressor") != std::string::npos || lower.find("compensator") != std::string::npos
-        || lower.find("brake") != std::string::npos || lower.find("bayonet") != std::string::npos) {
-        return AttachmentSlot::Muzzle;
-    }
-    if (lower.find("stock") != std::string::npos) {
-        return AttachmentSlot::Stock;
-    }
-    if (lower.find("grip") != std::string::npos) {
-        return AttachmentSlot::Grip;
-    }
-    if (lower.find("extended_mag") != std::string::npos || lower.find("ext_mag") != std::string::npos
-        || lower.find("_mag") != std::string::npos || lower.find("mag_") != std::string::npos) {
-        return AttachmentSlot::ExtendedMag;
-    }
-    if (lower.find("laser") != std::string::npos) {
-        return AttachmentSlot::Laser;
-    }
-    return std::nullopt;
-}
-
 [[nodiscard]] bool hasAnyAttachment(std::array<std::string, kAttachmentSlotCount> const& arr) noexcept {
     for (auto const& id : arr) {
         if (!id.empty()) {
@@ -112,13 +82,6 @@ constexpr int    kRoundsPerAmmoStack    = 60;
         }
     }
     return false;
-}
-
-[[nodiscard]] bool containsString(std::vector<std::string> const& list, std::string const& value) noexcept {
-    if (value.empty()) {
-        return false;
-    }
-    return std::find(list.begin(), list.end(), value) != list.end();
 }
 
 [[nodiscard]] std::string resolveStackLabel(ItemStack const& stack, std::string const& fallback) {
@@ -176,9 +139,9 @@ void placeInSlotOrAdd(Inventory& inv, int preferredSlot, ItemStack& stack) {
     inv.add(stack);
 }
 
-void placeAmmoItem(Inventory& inv, int& nextAmmoSlot, ItemStack& ammoItem) {
+bool placeAmmoItem(Inventory& inv, int& nextAmmoSlot, ItemStack& ammoItem) {
     if (ammoItem.isNull()) {
-        return;
+        return false;
     }
     int const invSize = inv.getContainerSize();
     int const maxSlot = std::min(kAmmoRegionEndSlot, invSize - 1);
@@ -188,9 +151,9 @@ void placeAmmoItem(Inventory& inv, int& nextAmmoSlot, ItemStack& ammoItem) {
     if (nextAmmoSlot <= maxSlot) {
         inv.setItem(nextAmmoSlot, ammoItem);
         ++nextAmmoSlot;
-        return;
+        return true;
     }
-    inv.add(ammoItem);
+    return false;
 }
 
 } // namespace
@@ -214,6 +177,11 @@ void ArmoryManager::initialize(std::filesystem::path const& dataDir, SqliteDb* d
 
 bool ArmoryManager::reload(std::string& outError) {
     outError.clear();
+    TaczPackCatalog::checkForPackChanges();
+    // Prime the catalogue while the registered TaCZ mod is active; an unavailable
+    // catalogue does not prevent trusted administrator kits or non-TaCZ rooms.
+    std::string packStatus;
+    (void)TaczPackCatalog::runtime(packStatus);
     std::lock_guard lock(mMutex);
 
     std::string armoryErr;
@@ -316,27 +284,45 @@ std::vector<ArmoryItem> ArmoryManager::getEnabledItems(ArmoryCategory cat) const
     return result;
 }
 
-std::vector<ArmoryItem>
-ArmoryManager::getAttachmentsForSlot(AttachmentSlot slot, std::string const& baseWeaponId) const {
-    std::lock_guard           lock(mMutex);
-    std::optional<ArmoryItem> baseWeapon = baseWeaponId.empty() ? std::nullopt : findItemLocked(baseWeaponId);
-
+std::vector<ArmoryItem> ArmoryManager::getAttachmentsForSlot(
+    AttachmentSlot slot, std::string const& baseWeaponId, std::string const& trustedTemplateB64
+) const {
+    TaczPackCatalog::checkForPackChanges();
+    std::lock_guard lock(mMutex);
+    auto const base = findItemLocked(baseWeaponId);
+    auto const& cfg = ConfigManager::getInstance().get().tacz;
+    if (!base || !base->enabled || !base->allowModify) return {};
     std::vector<ArmoryItem> result;
     for (auto const& item : mArmory.items) {
-        if (!item.enabled || item.category != ArmoryCategory::Attachment) {
-            continue;
-        }
-        if (item.attachmentSlot.has_value() && *item.attachmentSlot != slot) {
-            continue;
-        }
-        if (baseWeapon && !baseWeapon->allowedAttachmentIds.empty()) {
-            bool const allowed = containsString(baseWeapon->allowedAttachmentIds, item.id)
-                              || containsString(baseWeapon->allowedAttachmentIds, item.taczEntityId);
-            if (!allowed) {
-                continue;
-            }
-        }
-        result.push_back(item);
+        if (!item.enabled || item.category != ArmoryCategory::Attachment) continue;
+        if (!WhitelistAuditor::isAttachmentAllowedForWeapon(item.taczEntityId, slot, *base, mArmory.items)) continue;
+        if (WhitelistAuditor::isCompatibleAttachment(item, slot, *base, trustedTemplateB64, cfg)) result.push_back(item);
+    }
+    return result;
+}
+
+bool ArmoryManager::refitCapabilityAvailable(std::string& outReason) const {
+    TaczPackCatalog::checkForPackChanges();
+    auto const& cfg = ConfigManager::getInstance().get().tacz;
+    if (cfg.gunItemId != "tacz:modern_kinetic_gun" || cfg.attachmentItemId != "tacz:attachment") {
+        outReason = "原生改枪只支持 TaCZ 1.2.0-beta.1 的真实物品类型";
+        return false;
+    }
+    return TaczPackCatalog::runtime(outReason) != nullptr;
+}
+
+std::string ArmoryManager::trustedGunTemplateForLoadout(PlayerCustomLoadout const& loadout, bool primary) const {
+    if (loadout.source != LoadoutSourceType::FromPresetClone || loadout.baseKitId.empty()) return {};
+    auto const& weapon = primary ? loadout.primary : loadout.secondary;
+    if (!weapon || weapon->baseArmoryId.empty()) return {};
+    auto const kit = findKit(loadout.baseKitId);
+    if (!kit || !kit->enabled || !kit->allowCustomizeBase) return {};
+    // Reject ambiguity. A saved player may never nominate an arbitrary B64 stack.
+    std::string result;
+    for (auto const& item : kit->items) {
+        if (item.armoryItemId != weapon->baseArmoryId || item.rawItemNbtB64.empty()) continue;
+        if (!result.empty() && result != item.rawItemNbtB64) return {};
+        result = item.rawItemNbtB64;
     }
     return result;
 }
@@ -394,38 +380,49 @@ std::optional<PresetKit> ArmoryManager::getDefaultKit() const {
 }
 
 std::string ArmoryManager::matchArmoryIdForStackLocked(ItemStack const& stack) const {
-    if (stack.isNull()) {
-        return {};
-    }
-    if (auto gunMeta = TaczNbtCodec::extractGunMeta(stack); gunMeta && !gunMeta->gunId.empty()) {
-        if (auto item = findItemByTaczEntityIdLocked(ArmoryCategory::Primary, gunMeta->gunId)) {
-            return item->id;
-        }
-        if (auto item = findItemByTaczEntityIdLocked(ArmoryCategory::Secondary, gunMeta->gunId)) {
-            return item->id;
-        }
-    }
-    if (auto attId = TaczNbtCodec::extractAttachmentId(stack); attId && !attId->empty()) {
-        if (auto item = findItemByTaczEntityIdLocked(ArmoryCategory::Attachment, *attId)) {
-            return item->id;
-        }
-    }
-    std::string const encoded = TaczNbtCodec::encodeItemStack(stack);
-    if (!encoded.empty()) {
+    if (stack.isNull()) return {};
+    auto unique = [&](auto const& predicate) -> std::string {
+        std::string id;
         for (auto const& item : mArmory.items) {
-            if (item.rawItemNbtB64 == encoded) {
-                return item.id;
-            }
+            if (!item.enabled || !predicate(item)) continue;
+            if (!id.empty()) return {};
+            id = item.id;
         }
-    }
-    std::string const typeLower = detail::toAsciiLower(stack.getTypeName());
-    for (auto const& item : mArmory.items) {
-        if ((item.category == ArmoryCategory::Melee || item.category == ArmoryCategory::Tactical)
-            && detail::toAsciiLower(item.iconItemId) == typeLower) {
-            return item.id;
+        return id;
+    };
+    auto const& cfg = ConfigManager::getInstance().get().tacz;
+    if (TaczNbtCodec::isTaczGun(stack, cfg)) {
+        auto const meta = TaczNbtCodec::extractGunMeta(stack);
+        auto gun = stack.clone();
+        gun.set(1);
+        auto const exact = TaczNbtCodec::encodeItemStack(gun);
+        auto matchesGun = [&](ArmoryItem const& item) {
+            return (item.category == ArmoryCategory::Primary || item.category == ArmoryCategory::Secondary)
+                && item.taczEntityId == meta->gunId;
+        };
+        if (!exact.empty()) {
+            auto const matches = std::ranges::count_if(mArmory.items, [&](ArmoryItem const& item) {
+                return item.enabled && matchesGun(item) && item.rawItemNbtB64 == exact;
+            });
+            if (matches > 1) return {};
+            if (matches == 1) return unique([&](ArmoryItem const& item) { return matchesGun(item) && item.rawItemNbtB64 == exact; });
         }
+        return unique(matchesGun);
     }
-    return {};
+    if (TaczNbtCodec::isTaczAttachment(stack, cfg)) {
+        auto const id = TaczNbtCodec::extractAttachmentId(stack);
+        return unique([&](ArmoryItem const& item) { return item.category == ArmoryCategory::Attachment && item.taczEntityId == *id; });
+    }
+    auto const exact = TaczNbtCodec::encodeItemStack(stack);
+    if (!exact.empty()) {
+        auto matched = unique([&](ArmoryItem const& item) { return item.rawItemNbtB64 == exact; });
+        if (!matched.empty()) return matched;
+    }
+    auto const type = detail::toAsciiLower(stack.getTypeName());
+    return unique([&](ArmoryItem const& item) {
+        return (item.category == ArmoryCategory::Melee || item.category == ArmoryCategory::Tactical)
+            && detail::toAsciiLower(item.iconItemId) == type;
+    });
 }
 
 bool ArmoryManager::addItemFromStack(
@@ -449,7 +446,42 @@ bool ArmoryManager::addItemFromStack(
         return false;
     }
 
+    auto const& taczCfg = ConfigManager::getInstance().get().tacz;
+    bool const weapon = cat == ArmoryCategory::Primary || cat == ArmoryCategory::Secondary;
+    bool const gun = TaczNbtCodec::isTaczGun(stack, taczCfg);
+    bool const attachment = TaczNbtCodec::isTaczAttachment(stack, taczCfg);
+    if ((cat == ArmoryCategory::Attachment && !attachment) || (isBareGun && (!weapon || !gun))
+        || ((weapon || cat == ArmoryCategory::Attachment) && !gun && !attachment && TaczNbtCodec::isTaczItemType(stack, taczCfg))
+        || (attachment && cat != ArmoryCategory::Attachment) || (gun && !weapon)
+        || TaczNbtCodec::isSandboxItem(stack)
+        || TaczNbtCodec::readCustomTag(stack, std::string(TaczNbtCodec::kActionTagKey))) {
+        outError = "物品类型或原生 TaCZ 身份不符合军械库分类";
+        return false;
+    }
+    std::string packReason;
+    auto const catalog = TaczPackCatalog::runtime(packReason);
+    std::string ammoId = ammoIdHint;
+    auto const gunMeta = gun ? TaczNbtCodec::extractGunMeta(stack) : std::nullopt;
+    if (gunMeta && catalog) {
+        auto const* facts = catalog->gun(gunMeta->gunId);
+        if (!facts || (!ammoId.empty() && ammoId != facts->ammoId)) {
+            outError = "TaCZ 枪包身份或登记弹种不匹配：" + gunMeta->gunId;
+            return false;
+        }
+        ammoId = facts->ammoId;
+    }
+    auto const attId = attachment ? TaczNbtCodec::extractAttachmentId(stack) : std::nullopt;
+    if (attId && catalog) {
+        auto const actualSlot = catalog->attachmentSlot(*attId);
+        if (!actualSlot || (attSlot && *attSlot != *actualSlot)) {
+            outError = "配件槽位与 TaCZ 枪包登记不一致：" + *attId;
+            return false;
+        }
+        attSlot = actualSlot;
+    }
     ItemStack cleanStack = stack.clone();
+    if (isBareGun) TaczNbtCodec::clearInstalledAttachments(cleanStack);
+    if (gun || attachment) cleanStack.set(1);
     TaczNbtCodec::clearSandboxMarker(cleanStack);
     std::string const encoded = TaczNbtCodec::encodeItemStack(cleanStack);
     if (encoded.empty()) {
@@ -467,7 +499,7 @@ bool ArmoryManager::addItemFromStack(
     item.isBareGun     = isBareGun;
     item.allowModify   = allowModify;
     item.attachmentSlot = attSlot;
-    item.defaultAmmoId = ammoIdHint;
+    item.defaultAmmoId = ammoId;
     if (cat == ArmoryCategory::Primary) {
         item.defaultAmmoStacks = 3;
     } else if (cat == ArmoryCategory::Secondary) {
@@ -478,16 +510,8 @@ bool ArmoryManager::addItemFromStack(
     item.rawItemNbtB64 = encoded;
     item.enabled       = true;
 
-    if (cat == ArmoryCategory::Attachment) {
-        if (auto attId = TaczNbtCodec::extractAttachmentId(cleanStack)) {
-            item.taczEntityId = *attId;
-        }
-        if (!item.attachmentSlot.has_value()) {
-            item.attachmentSlot = inferAttachmentSlotFromId(item.taczEntityId.empty() ? id : item.taczEntityId);
-        }
-    } else if (auto gunMeta = TaczNbtCodec::extractGunMeta(cleanStack)) {
-        item.taczEntityId = gunMeta->gunId;
-    }
+    if (attId) item.taczEntityId = *attId;
+    if (gunMeta) item.taczEntityId = gunMeta->gunId;
 
     std::lock_guard lock(mMutex);
     auto            it = std::find_if(mArmory.items.begin(), mArmory.items.end(), [&](ArmoryItem const& existing) {
@@ -501,15 +525,20 @@ bool ArmoryManager::addItemFromStack(
         if (item.allowedAttachmentIds.empty()) {
             item.allowedAttachmentIds = it->allowedAttachmentIds;
         }
-        if (item.defaultAmmoId.empty()) {
+        item.requiredKills = it->requiredKills;
+        if (item.defaultAmmoId.empty() && item.taczEntityId == it->taczEntityId) {
             item.defaultAmmoId = it->defaultAmmoId;
         }
+        ArmoryItem previous = std::move(*it);
         *it = std::move(item);
-    } else {
-        mArmory.items.push_back(std::move(item));
+        if (saveArmoryLocked(&outError)) return true;
+        *it = std::move(previous);
+        return false;
     }
-
-    return saveArmoryLocked(&outError);
+    mArmory.items.push_back(std::move(item));
+    if (saveArmoryLocked(&outError)) return true;
+    mArmory.items.pop_back();
+    return false;
 }
 
 bool ArmoryManager::removeItem(std::string const& id, std::string& outError) {
@@ -520,13 +549,36 @@ bool ArmoryManager::removeItem(std::string const& id, std::string& outError) {
     }
 
     std::lock_guard lock(mMutex);
-    auto const      oldSize = mArmory.items.size();
+    auto const previous = mArmory;
+    auto const oldSize = mArmory.items.size();
     std::erase_if(mArmory.items, [&](ArmoryItem const& item) { return item.id == id; });
     if (mArmory.items.size() == oldSize) {
         outError = "军械库中未找到物品: " + id;
         return false;
     }
-    return saveArmoryLocked(&outError);
+    if (saveArmoryLocked(&outError)) return true;
+    mArmory = previous;
+    return false;
+}
+
+bool ArmoryManager::setWeaponUnlockPrice(std::string const& id, int price, std::string& outError) {
+    outError.clear();
+    if (price < 0 || price > 1000000) {
+        outError = "武器解锁价格必须在 0 到 1000000 之间";
+        return false;
+    }
+    std::lock_guard lock(mMutex);
+    auto const item = std::ranges::find(mArmory.items, id, &ArmoryItem::id);
+    if (item == mArmory.items.end() || !item->enabled
+        || (item->category != ArmoryCategory::Primary && item->category != ArmoryCategory::Secondary)) {
+        outError = "只能为已上架的主、副武器设定价格";
+        return false;
+    }
+    int const previous = item->requiredKills;
+    item->requiredKills = price;
+    if (saveArmoryLocked(&outError)) return true;
+    item->requiredKills = previous;
+    return false;
 }
 
 int ArmoryManager::importChestToArmory(
@@ -545,69 +597,58 @@ int ArmoryManager::importChestToArmory(
         return 0;
     }
 
-    TaczConfig const&               taczCfg = ConfigManager::getInstance().get().tacz;
+    auto const& taczCfg = ConfigManager::getInstance().get().tacz;
+    bool const weapon = cat == ArmoryCategory::Primary || cat == ArmoryCategory::Secondary;
+    std::string packReason;
+    auto const catalog = TaczPackCatalog::runtime(packReason);
     std::unordered_set<std::string> seenBatchKeys;
-    int                             importedCount = 0;
-
+    int importedCount = 0;
     std::lock_guard lock(mMutex);
+    auto const previous = mArmory;
 
-    for (size_t idx = 0; idx < chestItems.size(); ++idx) {
+    for (std::size_t idx = 0; idx < chestItems.size(); ++idx) {
         ItemStack const& raw = chestItems[idx];
-        if (raw.isNull()) {
-            continue;
-        }
-        if (TaczNbtCodec::isSandboxItem(raw)
-            || TaczNbtCodec::readCustomTag(raw, std::string(TaczNbtCodec::kActionTagKey)).has_value()) {
-            continue;
-        }
-        // Skip loose ammo / ammo boxes when importing guns or attachments.
-        if (cat != ArmoryCategory::Tactical
-            && (TaczNbtCodec::isTaczAmmo(raw, taczCfg) || TaczNbtCodec::isTaczAmmoBox(raw, taczCfg))) {
-            continue;
-        }
-
+        if (raw.isNull() || TaczNbtCodec::isSandboxItem(raw)
+            || TaczNbtCodec::readCustomTag(raw, std::string(TaczNbtCodec::kActionTagKey))) continue;
+        bool const gun = TaczNbtCodec::isTaczGun(raw, taczCfg);
+        bool const attachment = TaczNbtCodec::isTaczAttachment(raw, taczCfg);
+        if ((cat == ArmoryCategory::Attachment && !attachment) || (attachment && cat != ArmoryCategory::Attachment)
+            || (gun && !weapon) || (weapon && !gun && TaczNbtCodec::isTaczItemType(raw, taczCfg))) continue;
         ItemStack cleanStack = raw.clone();
-        TaczNbtCodec::clearSandboxMarker(cleanStack);
-        std::string const encoded = TaczNbtCodec::encodeItemStack(cleanStack);
-        if (encoded.empty()) {
-            continue;
-        }
-
-        std::string                   taczEntityId;
-        bool                          isBareGun = false;
-        std::optional<AttachmentSlot> slot      = defaultSlot;
-
-        if (cat == ArmoryCategory::Attachment) {
-            if (auto attId = TaczNbtCodec::extractAttachmentId(cleanStack)) {
-                taczEntityId = *attId;
+        if (gun || attachment) cleanStack.set(1);
+        std::string taczEntityId, ammoId;
+        bool bare = false;
+        auto slot = defaultSlot;
+        if (attachment) {
+            taczEntityId = *TaczNbtCodec::extractAttachmentId(cleanStack);
+            if (catalog) {
+                auto const actual = catalog->attachmentSlot(taczEntityId);
+                if (!actual || (slot && *slot != *actual)) continue;
+                slot = actual;
             }
-            if (!slot.has_value()) {
-                slot = inferAttachmentSlotFromId(taczEntityId);
+        } else if (gun) {
+            auto const meta = TaczNbtCodec::extractGunMeta(cleanStack);
+            taczEntityId = meta->gunId;
+            bare = !hasAnyAttachment(meta->attachmentIds);
+            if (catalog) {
+                auto const* facts = catalog->gun(taczEntityId);
+                if (!facts) continue;
+                ammoId = facts->ammoId;
             }
-        } else if (auto gunMeta = TaczNbtCodec::extractGunMeta(cleanStack)) {
-            taczEntityId = gunMeta->gunId;
-            isBareGun    = (cat == ArmoryCategory::Primary || cat == ArmoryCategory::Secondary)
-                        && !hasAnyAttachment(gunMeta->attachmentIds);
         }
-
-        std::string const batchKey = !taczEntityId.empty() ? taczEntityId : encoded;
-        if (!seenBatchKeys.insert(batchKey).second) {
-            continue;
-        }
+        auto const encoded = TaczNbtCodec::encodeItemStack(cleanStack);
+        if (encoded.empty() || !seenBatchKeys.insert(encoded).second) continue;
 
         std::string baseSlug = sanitizeSlug(!taczEntityId.empty() ? taczEntityId : cleanStack.getTypeName());
         if (baseSlug.empty()) {
             baseSlug = std::string(toString(cat)) + "_" + std::to_string(idx);
         }
 
-        // Reuse existing item ID if same category & same taczEntityId; otherwise ensure unique ID.
+        // Preserve differently configured versions of the same TaCZ weapon and their prices.
         std::string finalId = baseSlug;
-        auto        existingIt = mArmory.items.end();
-        if (!taczEntityId.empty()) {
-            existingIt = std::find_if(mArmory.items.begin(), mArmory.items.end(), [&](ArmoryItem const& it) {
-                return it.category == cat && it.taczEntityId == taczEntityId;
-            });
-        }
+        auto const existingIt = std::ranges::find_if(mArmory.items, [&](ArmoryItem const& item) {
+            return item.category == cat && item.rawItemNbtB64 == encoded;
+        });
         if (existingIt != mArmory.items.end()) {
             finalId = existingIt->id;
         } else {
@@ -624,18 +665,22 @@ int ArmoryManager::importChestToArmory(
         entry.iconItemId     = cleanStack.getTypeName().empty() ? std::string("minecraft:iron_horse_armor")
                                                                 : cleanStack.getTypeName();
         entry.lore           = cleanStack.getCustomLore();
-        entry.isBareGun      = isBareGun;
+        entry.isBareGun      = bare;
         entry.allowModify    = true;
         entry.attachmentSlot = slot;
         entry.taczEntityId   = taczEntityId;
         entry.defaultAmmoStacks =
             (cat == ArmoryCategory::Primary) ? 3 : (cat == ArmoryCategory::Secondary ? 2 : 0);
         entry.rawItemNbtB64 = encoded;
+        entry.defaultAmmoId = ammoId;
         entry.enabled       = true;
 
         if (existingIt != mArmory.items.end()) {
             entry.subCategory          = existingIt->subCategory;
-            entry.defaultAmmoId        = existingIt->defaultAmmoId;
+            if (entry.defaultAmmoId.empty()) entry.defaultAmmoId = existingIt->defaultAmmoId;
+            entry.defaultAmmoStacks = existingIt->defaultAmmoStacks;
+            entry.allowModify = existingIt->allowModify;
+            entry.requiredKills = existingIt->requiredKills;
             entry.allowedAttachmentIds = existingIt->allowedAttachmentIds;
             *existingIt                = std::move(entry);
         } else {
@@ -652,6 +697,8 @@ int ArmoryManager::importChestToArmory(
     }
 
     if (!saveArmoryLocked(&outError)) {
+        mArmory = previous;
+        outImportedIds.clear();
         return 0;
     }
     return importedCount;
@@ -675,6 +722,7 @@ bool ArmoryManager::upsertKitLocked(
         return false;
     }
 
+    auto const previous = mKits;
     if (isDefault) {
         for (auto& existing : mKits.kits) {
             existing.isDefault = false;
@@ -689,10 +737,8 @@ bool ArmoryManager::upsertKitLocked(
         if (!iconItemId.empty()) {
             it->iconItemId = iconItemId;
         }
-        if (previewChestLoc.has_value()) {
-            it->previewChestLoc = previewChestLoc;
-        }
-        it->enabled = true;
+        it->previewChestLoc = previewChestLoc;
+        it->enabled         = true;
     } else {
         PresetKit kit;
         kit.id                 = kitId;
@@ -706,7 +752,34 @@ bool ArmoryManager::upsertKitLocked(
         mKits.kits.push_back(std::move(kit));
     }
 
-    return saveKitsLocked(&outError);
+    if (saveKitsLocked(&outError)) return true;
+    mKits = previous;
+    return false;
+}
+
+bool ArmoryManager::createOrUpdateKitFromHand(
+    Player const&      op,
+    std::string const& kitId,
+    std::string const& displayName,
+    bool               isDefault,
+    std::string&       outError
+) {
+    outError.clear();
+    auto const& stack = op.getSelectedItem();
+    if (stack.isNull() || TaczNbtCodec::isSandboxItem(stack)
+        || TaczNbtCodec::readCustomTag(stack, std::string(TaczNbtCodec::kActionTagKey)).has_value()) {
+        outError = "请手持可保存为套装的物品";
+        return false;
+    }
+    auto encoded = TaczNbtCodec::encodeItemStack(stack);
+    if (encoded.empty()) {
+        outError = "无法保存手持物品数据";
+        return false;
+    }
+    std::lock_guard lock(mMutex);
+    std::vector<KitSlotItem> items;
+    items.push_back({.hotbarSlot = 0, .rawItemNbtB64 = std::move(encoded), .armoryItemId = matchArmoryIdForStackLocked(stack)});
+    return upsertKitLocked(kitId, displayName, isDefault, std::move(items), stack.getTypeName(), std::nullopt, outError);
 }
 
 bool ArmoryManager::createOrUpdateKitFromInventory(
@@ -904,18 +977,6 @@ bool ArmoryManager::clonePresetToCustomSlot(
         return nullptr;
     };
 
-    auto findByTaczId = [&](ArmoryCategory cat, std::string const& taczId) -> ArmoryItem const* {
-        if (taczId.empty()) {
-            return nullptr;
-        }
-        for (auto const& it : armorySnapshot) {
-            if (it.category == cat && it.taczEntityId == taczId) {
-                return &it;
-            }
-        }
-        return nullptr;
-    };
-
     TaczConfig const&   taczCfg = ConfigManager::getInstance().get().tacz;
     PlayerCustomLoadout loadout;
     loadout.uuid           = uuid;
@@ -926,59 +987,48 @@ bool ArmoryManager::clonePresetToCustomSlot(
     loadout.updatedAtEpoch = nowEpochSeconds();
 
     for (auto const& slotItem : kitOpt->items) {
-        ArmoryItem const* matched = findInSnapshot(slotItem.armoryItemId);
-        auto              stackOpt = TaczNbtCodec::decodeItemStack(slotItem.rawItemNbtB64);
-
-        if (stackOpt && !stackOpt->isNull()) {
-            if (TaczNbtCodec::isTaczAmmo(*stackOpt, taczCfg) || TaczNbtCodec::isTaczAmmoBox(*stackOpt, taczCfg)) {
-                continue;
+        auto const* matched = findInSnapshot(slotItem.armoryItemId);
+        auto const stack = TaczNbtCodec::decodeItemStack(slotItem.rawItemNbtB64);
+        if (!stack || stack->isNull()) continue;
+        if (TaczNbtCodec::isTaczAmmo(*stack, taczCfg) || TaczNbtCodec::isTaczAmmoBox(*stack, taczCfg)) continue;
+        if (TaczNbtCodec::isTaczGun(*stack, taczCfg)) {
+            auto const meta = TaczNbtCodec::extractGunMeta(*stack);
+            if (!matched || !matched->enabled || matched->taczEntityId != meta->gunId
+                || (matched->category != ArmoryCategory::Primary && matched->category != ArmoryCategory::Secondary)
+                || !WeaponProgression::getInstance().hasWeaponAccess(uuid, *matched)) {
+                outError = "套装中包含未明确上架或尚未解锁的武器：" + meta->gunId;
+                return false;
             }
-            if (auto gunMeta = TaczNbtCodec::extractGunMeta(*stackOpt)) {
-                if (!matched) {
-                    matched = findByTaczId(ArmoryCategory::Primary, gunMeta->gunId);
-                    if (!matched) {
-                        matched = findByTaczId(ArmoryCategory::Secondary, gunMeta->gunId);
-                    }
-                }
-                CustomizedWeaponSpec spec;
-                spec.baseArmoryId    = matched ? matched->id : slotItem.armoryItemId;
-                spec.gunId           = gunMeta->gunId;
-                spec.fireMode        = !gunMeta->fireMode.empty() ? gunMeta->fireMode : std::string("AUTO");
-                spec.attachments     = gunMeta->attachmentIds;
-                spec.bakedItemNbtB64 = slotItem.rawItemNbtB64;
-
-                bool const preferSecondary = matched && matched->category == ArmoryCategory::Secondary;
-                if (preferSecondary && !loadout.secondary.has_value()) {
-                    loadout.secondary = std::move(spec);
-                } else if (!loadout.primary.has_value()) {
-                    loadout.primary = std::move(spec);
-                } else if (!loadout.secondary.has_value()) {
-                    loadout.secondary = std::move(spec);
-                }
-                continue;
-            }
+            auto& dest = matched->category == ArmoryCategory::Primary ? loadout.primary : loadout.secondary;
+            if (dest) continue;
+            auto rebuilt = WhitelistAuditor::rebuildGunStack(*matched, meta->attachmentIds, armorySnapshot, taczCfg,
+                                                            slotItem.rawItemNbtB64);
+            if (!rebuilt.ok) { outError = std::move(rebuilt.error); return false; }
+            dest.emplace();
+            dest->baseArmoryId = matched->id;
+            dest->gunId = rebuilt.meta.gunId;
+            dest->fireMode = rebuilt.meta.fireMode;
+            dest->attachments = std::move(rebuilt.meta.attachmentIds);
+            dest->bakedItemNbtB64 = std::move(rebuilt.bakedItemNbtB64);
+            continue;
         }
-
-        if (matched != nullptr) {
-            if (matched->category == ArmoryCategory::Primary && !loadout.primary.has_value()) {
-                CustomizedWeaponSpec spec = buildWeaponSpecFromArmoryItem(*matched);
-                if (!slotItem.rawItemNbtB64.empty()) {
-                    spec.bakedItemNbtB64 = slotItem.rawItemNbtB64;
-                }
-                loadout.primary = std::move(spec);
-            } else if (matched->category == ArmoryCategory::Secondary && !loadout.secondary.has_value()) {
-                CustomizedWeaponSpec spec = buildWeaponSpecFromArmoryItem(*matched);
-                if (!slotItem.rawItemNbtB64.empty()) {
-                    spec.bakedItemNbtB64 = slotItem.rawItemNbtB64;
-                }
-                loadout.secondary = std::move(spec);
-            } else if (matched->category == ArmoryCategory::Melee && loadout.meleeArmoryId.empty()) {
-                loadout.meleeArmoryId = matched->id;
-            } else if (matched->category == ArmoryCategory::Tactical
-                       && loadout.tacticalArmoryIds.size() < kMaxTacticalPerLoadout) {
-                loadout.tacticalArmoryIds.push_back(matched->id);
+        if (!matched || !matched->enabled || TaczNbtCodec::isTaczItemType(*stack, taczCfg)) continue;
+        if (matched->category == ArmoryCategory::Primary || matched->category == ArmoryCategory::Secondary) {
+            if (!WeaponProgression::getInstance().hasWeaponAccess(uuid, *matched)) {
+                outError = "套装中包含尚未解锁的武器：" + matched->displayName;
+                return false;
             }
+            auto& dest = matched->category == ArmoryCategory::Primary ? loadout.primary : loadout.secondary;
+            if (!dest) dest = buildWeaponSpecFromArmoryItem(*matched);
+        } else if (matched->category == ArmoryCategory::Melee && loadout.meleeArmoryId.empty()) {
+            loadout.meleeArmoryId = matched->id;
+        } else if (matched->category == ArmoryCategory::Tactical && loadout.tacticalArmoryIds.size() < kMaxTacticalPerLoadout) {
+            loadout.tacticalArmoryIds.push_back(matched->id);
         }
+    }
+    if (!loadout.primary && !loadout.secondary) {
+        outError = "套装没有可克隆的军械库武器";
+        return false;
     }
 
     if (!mDb->upsertLoadout(loadout)) {
@@ -1001,17 +1051,29 @@ bool ArmoryManager::initBareGunCustomSlot(
     }
 
     auto weaponOpt = findItem(primaryArmoryId);
-    if (!weaponOpt || !weaponOpt->enabled || weaponOpt->category != ArmoryCategory::Primary) {
+    if (!weaponOpt || !weaponOpt->enabled || !weaponOpt->isBareGun || weaponOpt->category != ArmoryCategory::Primary) {
         outError = "未找到已启用的主武器: " + primaryArmoryId;
         return false;
     }
 
+    if (!WeaponProgression::getInstance().hasWeaponAccess(uuid, *weaponOpt)) {
+        outError = "尚未解锁该武器";
+        return false;
+    }
     PlayerCustomLoadout loadout;
     loadout.uuid           = uuid;
     loadout.slotIndex      = slotIndex;
     loadout.name           = !customName.empty() ? customName : ("自定义-" + weaponOpt->displayName);
     loadout.source         = LoadoutSourceType::FromBareGun;
-    loadout.primary        = buildWeaponSpecFromArmoryItem(*weaponOpt);
+    auto rebuilt = WhitelistAuditor::rebuildGunStack(
+        *weaponOpt, {}, getAllItems(), ConfigManager::getInstance().get().tacz);
+    if (!rebuilt.ok) { outError = std::move(rebuilt.error); return false; }
+    loadout.primary.emplace();
+    loadout.primary->baseArmoryId = weaponOpt->id;
+    loadout.primary->gunId = rebuilt.meta.gunId;
+    loadout.primary->fireMode = rebuilt.meta.fireMode;
+    loadout.primary->attachments = std::move(rebuilt.meta.attachmentIds);
+    loadout.primary->bakedItemNbtB64 = std::move(rebuilt.bakedItemNbtB64);
     loadout.updatedAtEpoch = nowEpochSeconds();
 
     if (!mDb->upsertLoadout(loadout)) {
@@ -1057,7 +1119,24 @@ bool ArmoryManager::setCustomSlotWeapon(
             outError = "军械库中不存在该" + std::string(toDisplayName(expectedCat)) + ": " + armoryItemId;
             return false;
         }
+        if (!WeaponProgression::getInstance().hasWeaponAccess(uuid, *itemOpt)) {
+            outError = "尚未解锁该武器";
+            return false;
+        }
         CustomizedWeaponSpec spec = buildWeaponSpecFromArmoryItem(*itemOpt);
+        auto const& cfg = ConfigManager::getInstance().get().tacz;
+        if (!itemOpt->taczEntityId.empty()) {
+            if (itemOpt->isBareGun) spec.attachments = {};
+            auto rebuilt = WhitelistAuditor::rebuildGunStack(*itemOpt, spec.attachments, getAllItems(), cfg);
+            if (!rebuilt.ok) { outError = std::move(rebuilt.error); return false; }
+            spec.attachments = std::move(rebuilt.meta.attachmentIds);
+            spec.fireMode = std::move(rebuilt.meta.fireMode);
+            spec.bakedItemNbtB64 = std::move(rebuilt.bakedItemNbtB64);
+        } else if (auto stack = TaczNbtCodec::decodeItemStack(itemOpt->rawItemNbtB64);
+                   !stack || TaczNbtCodec::isTaczItemType(*stack, cfg) || TaczNbtCodec::isSandboxItem(*stack)) {
+            outError = "军械库武器模板无效";
+            return false;
+        }
         if (isPrimary) {
             loadout.primary = std::move(spec);
         } else {
@@ -1085,7 +1164,7 @@ bool ArmoryManager::setCustomSlotAttachment(
     if (!checkDbAndSlot(uuid, slotIndex, outError)) {
         return false;
     }
-    if (slot == AttachmentSlot::Count) {
+    if (static_cast<std::size_t>(slot) >= kAttachmentSlotCount) {
         outError = "无效的配件槽位";
         return false;
     }
@@ -1102,85 +1181,30 @@ bool ArmoryManager::setCustomSlotAttachment(
         return false;
     }
 
-    std::vector<ArmoryItem>   armorySnapshot;
-    std::optional<ArmoryItem> baseWeaponOpt;
-    {
-        std::lock_guard lock(mMutex);
-        armorySnapshot = mArmory.items;
-        baseWeaponOpt  = findItemLocked(targetWeaponOpt->baseArmoryId);
-        if (!baseWeaponOpt && !targetWeaponOpt->gunId.empty()) {
-            baseWeaponOpt = findItemByTaczEntityIdLocked(
-                isPrimary ? ArmoryCategory::Primary : ArmoryCategory::Secondary,
-                targetWeaponOpt->gunId
-            );
-        }
-    }
-
-    if (baseWeaponOpt && !baseWeaponOpt->allowModify) {
-        outError = "该武器已锁定为不可改造，无法更换配件";
+    auto const baseWeapon = findItem(targetWeaponOpt->baseArmoryId);
+    auto const expectedCategory = isPrimary ? ArmoryCategory::Primary : ArmoryCategory::Secondary;
+    if (!baseWeapon || !baseWeapon->enabled || !baseWeapon->allowModify || baseWeapon->category != expectedCategory
+        || baseWeapon->taczEntityId != targetWeaponOpt->gunId) {
+        outError = "该武器已下架或不允许改装";
         return false;
     }
-
-    std::string canonicalAttId;
-    if (!attachmentArmoryOrTaczId.empty()) {
-        ArmoryItem const* matchedAtt = nullptr;
-        for (auto const& item : armorySnapshot) {
-            if (!item.enabled || item.category != ArmoryCategory::Attachment) {
-                continue;
-            }
-            if (item.id == attachmentArmoryOrTaczId || item.taczEntityId == attachmentArmoryOrTaczId) {
-                matchedAtt = &item;
-                break;
-            }
-        }
-        if (matchedAtt == nullptr) {
-            outError = "配件不存在或已禁用: " + attachmentArmoryOrTaczId;
-            return false;
-        }
-        if (matchedAtt->attachmentSlot.has_value() && *matchedAtt->attachmentSlot != slot) {
-            outError = "配件槽位不匹配，该配件属于: " + std::string(toDisplayName(*matchedAtt->attachmentSlot));
-            return false;
-        }
-
-        canonicalAttId = !matchedAtt->taczEntityId.empty() ? matchedAtt->taczEntityId : matchedAtt->id;
-        if (baseWeaponOpt && ConfigManager::getInstance().get().loadout.strictAttachmentWhitelist) {
-            if (!WhitelistAuditor::isAttachmentAllowedForWeapon(canonicalAttId, slot, *baseWeaponOpt, armorySnapshot)) {
-                outError = "该武器不允许装配配件: " + matchedAtt->displayName;
-                return false;
-            }
-        }
+    if (!WeaponProgression::getInstance().hasWeaponAccess(uuid, *baseWeapon)) {
+        outError = "尚未解锁该武器";
+        return false;
     }
-
-    auto newAttachments                     = targetWeaponOpt->attachments;
-    newAttachments[static_cast<size_t>(slot)] = canonicalAttId;
-
-    std::string const& baseNbt =
-        (baseWeaponOpt && !baseWeaponOpt->rawItemNbtB64.empty()) ? baseWeaponOpt->rawItemNbtB64
-                                                                 : targetWeaponOpt->bakedItemNbtB64;
-    auto composedOpt = TaczNbtCodec::composeCustomizedGun(
-        baseNbt,
-        newAttachments,
-        armorySnapshot,
-        targetWeaponOpt->fireMode,
-        outError
+    auto requested = targetWeaponOpt->attachments;
+    requested[static_cast<std::size_t>(slot)] = attachmentArmoryOrTaczId;
+    auto const trusted = trustedGunTemplateForLoadout(*loadoutOpt, isPrimary);
+    auto rebuilt = WhitelistAuditor::rebuildGunStack(
+        *baseWeapon, requested, getAllItems(), ConfigManager::getInstance().get().tacz, trusted
     );
-    if (!composedOpt) {
+    if (!rebuilt.ok) {
+        outError = std::move(rebuilt.error);
         return false;
     }
-
-    targetWeaponOpt->attachments     = newAttachments;
-    targetWeaponOpt->bakedItemNbtB64 = *composedOpt;
-    if (auto decoded = TaczNbtCodec::decodeItemStack(*composedOpt)) {
-        if (auto meta = TaczNbtCodec::extractGunMeta(*decoded)) {
-            if (!meta->gunId.empty()) {
-                targetWeaponOpt->gunId = meta->gunId;
-            }
-            if (!meta->fireMode.empty()) {
-                targetWeaponOpt->fireMode = meta->fireMode;
-            }
-            targetWeaponOpt->attachments = meta->attachmentIds;
-        }
-    }
+    targetWeaponOpt->attachments = std::move(rebuilt.meta.attachmentIds);
+    targetWeaponOpt->fireMode = std::move(rebuilt.meta.fireMode);
+    targetWeaponOpt->bakedItemNbtB64 = std::move(rebuilt.bakedItemNbtB64);
 
     loadoutOpt->updatedAtEpoch = nowEpochSeconds();
     if (!mDb->upsertLoadout(*loadoutOpt)) {
@@ -1316,22 +1340,27 @@ bool ArmoryManager::saveAuditedWeaponToCustomSlot(
         return false;
     }
 
-    auto                existingOpt = mDb->getLoadout(uuid, slotIndex);
-    PlayerCustomLoadout loadout;
-    if (existingOpt.has_value()) {
-        loadout = std::move(*existingOpt);
-    } else {
-        loadout.uuid      = uuid;
-        loadout.slotIndex = slotIndex;
-        loadout.name      = "自定义方案 #" + std::to_string(slotIndex);
-        loadout.source    = LoadoutSourceType::FromBareGun;
+    auto loadoutOpt = mDb->getLoadout(uuid, slotIndex);
+    if (!loadoutOpt) { outError = "改枪期间方案已被删除"; return false; }
+    auto& loadout = *loadoutOpt;
+    auto& previous = isPrimary ? loadout.primary : loadout.secondary;
+    auto const base = findItem(spec.baseArmoryId);
+    auto const category = isPrimary ? ArmoryCategory::Primary : ArmoryCategory::Secondary;
+    if (!base || !base->enabled || !base->allowModify || base->category != category || base->taczEntityId != spec.gunId
+        || !previous || previous->baseArmoryId != spec.baseArmoryId || previous->gunId != spec.gunId) {
+        outError = "改枪期间基础武器已更换、下架或禁用";
+        return false;
     }
-
-    if (isPrimary) {
-        loadout.primary = spec;
-    } else {
-        loadout.secondary = spec;
+    if (!WeaponProgression::getInstance().hasWeaponAccess(uuid, *base)) {
+        outError = "尚未解锁该武器";
+        return false;
     }
+    auto rebuilt = WhitelistAuditor::rebuildGunStack(*base, spec.attachments, getAllItems(),
+        ConfigManager::getInstance().get().tacz, trustedGunTemplateForLoadout(loadout, isPrimary));
+    if (!rebuilt.ok) { outError = std::move(rebuilt.error); return false; }
+    previous->attachments = std::move(rebuilt.meta.attachmentIds);
+    previous->fireMode = std::move(rebuilt.meta.fireMode);
+    previous->bakedItemNbtB64 = std::move(rebuilt.bakedItemNbtB64);
     loadout.updatedAtEpoch = nowEpochSeconds();
 
     if (!mDb->upsertLoadout(loadout)) {
@@ -1448,77 +1477,91 @@ bool ArmoryManager::equipLoadoutToPlayer(
         return nullptr;
     };
 
-    std::unordered_map<std::string, int> ammoRequirements;
-    std::unordered_set<std::string>      existingAmmoIds;
-
-    auto recordWeaponAmmo = [&](ArmoryItem const* weaponItem) {
-        if (weaponItem == nullptr || weaponItem->defaultAmmoId.empty()) {
-            return;
-        }
-        int const stacks = std::max(1, weaponItem->defaultAmmoStacks);
-        ammoRequirements[weaponItem->defaultAmmoId] += stacks;
+    std::map<std::string, int, std::less<>> ammoRequirements;
+    std::unordered_map<std::string, int> existingAmmo;
+    std::string packReason;
+    auto const catalog = TaczPackCatalog::runtime(packReason);
+    auto recordWeaponAmmo = [&](TaczGunMeta const& meta, ArmoryItem const* weapon) {
+        if (!catalog) return;
+        auto const* gun = catalog->gun(meta.gunId);
+        if (!gun || (weapon && !weapon->defaultAmmoId.empty() && weapon->defaultAmmoId != gun->ammoId)) return;
+        int const stacks = weapon ? std::clamp(weapon->defaultAmmoStacks, 0, 32) : 3;
+        ammoRequirements[gun->ammoId] += stacks * catalog->ammoStackLimit(gun->ammoId);
     };
 
     auto dispensePresetKit = [&](PresetKit const& kit) {
+        bool placed = false;
         for (auto const& slotItem : kit.items) {
-            auto stackOpt = TaczNbtCodec::decodeItemStack(slotItem.rawItemNbtB64);
-            if (!stackOpt || stackOpt->isNull()) {
-                continue;
-            }
-            TaczNbtCodec::clearSandboxMarker(*stackOpt);
-
-            if (TaczNbtCodec::isTaczAmmo(*stackOpt, taczCfg) || TaczNbtCodec::isTaczAmmoBox(*stackOpt, taczCfg)) {
-                if (auto ammoId = TaczNbtCodec::extractAmmoId(*stackOpt)) {
-                    existingAmmoIds.insert(*ammoId);
+            auto stack = TaczNbtCodec::decodeItemStack(slotItem.rawItemNbtB64);
+            if (!stack || stack->isNull() || TaczNbtCodec::isSandboxItem(*stack)
+                || TaczNbtCodec::readCustomTag(*stack, std::string(TaczNbtCodec::kActionTagKey))) continue;
+            auto const ammoId = TaczNbtCodec::extractAmmoId(*stack);
+            if (ammoId && TaczNbtCodec::isTaczAmmo(*stack, taczCfg)) {
+                existingAmmo[*ammoId] = std::min(1000000, existingAmmo[*ammoId] + static_cast<int>(stack->mCount));
+            } else if (ammoId && TaczNbtCodec::isTaczAmmoBox(*stack, taczCfg)) {
+                existingAmmo[*ammoId] = std::min(1000000, existingAmmo[*ammoId] + TaczNbtCodec::readAmmoBoxRounds(*stack));
+            } else if (TaczNbtCodec::isTaczGun(*stack, taczCfg)) {
+                auto const meta = TaczNbtCodec::extractGunMeta(*stack);
+                auto const* weapon = findArmoryById(slotItem.armoryItemId);
+                if (!weapon || weapon->taczEntityId != meta->gunId) weapon = findArmoryByGunId(meta->gunId);
+                recordWeaponAmmo(*meta, weapon);
+                if (catalog && autoProvideAmmo) if (auto const* facts = catalog->gun(meta->gunId)) {
+                    auto const& mag = meta->attachmentIds[static_cast<std::size_t>(AttachmentSlot::ExtendedMag)];
+                    auto const capacity = catalog->magazineCapacity(meta->gunId, mag);
+                    auto const fireMode = std::ranges::find(facts->fireModes, meta->fireMode) != facts->fireModes.end()
+                        ? meta->fireMode : facts->fireModes.front();
+                    TaczNbtCodec::fillMagazine(*stack, capacity, facts->chambersRound, fireMode);
                 }
-            } else if (auto gunMeta = TaczNbtCodec::extractGunMeta(*stackOpt)) {
-                ArmoryItem const* weapon = findArmoryById(slotItem.armoryItemId);
-                if (!weapon) {
-                    weapon = findArmoryByGunId(gunMeta->gunId);
-                }
-                recordWeaponAmmo(weapon);
             }
-
-            placeInSlotOrAdd(inv, slotItem.hotbarSlot, *stackOpt);
+            placeInSlotOrAdd(inv, slotItem.hotbarSlot, *stack);
+            placed = true;
         }
+        return placed;
     };
 
     auto dispenseCustomLoadout = [&](PlayerCustomLoadout const& loadout) {
-        auto dispenseWeaponSpec = [&](std::optional<CustomizedWeaponSpec> const& specOpt, int slot) {
-            if (!specOpt || specOpt->empty()) {
-                return;
+        auto materialize = [&](std::optional<CustomizedWeaponSpec> const& spec, bool primary) -> std::optional<ItemStack> {
+            if (!spec || spec->empty()) return std::nullopt;
+            auto const* base = findArmoryById(spec->baseArmoryId);
+            auto const category = primary ? ArmoryCategory::Primary : ArmoryCategory::Secondary;
+            if (!base || !base->enabled || base->category != category || base->taczEntityId != spec->gunId
+                || !WeaponProgression::getInstance().hasWeaponAccess(loadout.uuid, *base)) {
+                outError = "自定义武器已下架、已更换或未解锁";
+                return std::nullopt;
             }
-            ArmoryItem const* baseWeapon = findArmoryById(specOpt->baseArmoryId);
-            if (!baseWeapon && !specOpt->gunId.empty()) {
-                baseWeapon = findArmoryByGunId(specOpt->gunId);
+            if (spec->gunId.empty()) {
+                auto stack = TaczNbtCodec::decodeItemStack(base->rawItemNbtB64);
+                if (stack && !TaczNbtCodec::isTaczItemType(*stack, taczCfg) && !TaczNbtCodec::isSandboxItem(*stack)
+                    && !TaczNbtCodec::readCustomTag(*stack, std::string(TaczNbtCodec::kActionTagKey))) return stack;
+                outError = "自定义武器模板不可用";
+                return std::nullopt;
             }
-
-            std::string const& nbt =
-                !specOpt->bakedItemNbtB64.empty() ? specOpt->bakedItemNbtB64
-                                                  : (baseWeapon ? baseWeapon->rawItemNbtB64 : std::string{});
-            auto stackOpt = TaczNbtCodec::decodeItemStack(nbt);
-            if (!stackOpt || stackOpt->isNull()) {
-                return;
-            }
-            TaczNbtCodec::clearSandboxMarker(*stackOpt);
-            placeInSlotOrAdd(inv, slot, *stackOpt);
-
-            if (!baseWeapon) {
-                if (auto gunMeta = TaczNbtCodec::extractGunMeta(*stackOpt)) {
-                    baseWeapon = findArmoryByGunId(gunMeta->gunId);
-                }
-            }
-            recordWeaponAmmo(baseWeapon);
+            auto rebuilt = WhitelistAuditor::rebuildGunStack(*base, spec->attachments, armorySnapshot, taczCfg,
+                                                            trustedGunTemplateForLoadout(loadout, primary));
+            if (!rebuilt.ok) { outError = std::move(rebuilt.error); return std::nullopt; }
+            auto stack = TaczNbtCodec::decodeItemStack(rebuilt.bakedItemNbtB64);
+            if (!stack) outError = "无法解码审核后的自定义武器";
+            return stack;
         };
-
-        dispenseWeaponSpec(loadout.primary, 0);
-        dispenseWeaponSpec(loadout.secondary, 1);
+        auto primary = materialize(loadout.primary, true);
+        if (loadout.primary && !primary) return false;
+        auto secondary = materialize(loadout.secondary, false);
+        if (loadout.secondary && !secondary) return false;
+        if (!primary && !secondary) return false;
+        if (primary) placeInSlotOrAdd(inv, 0, *primary);
+        if (secondary) placeInSlotOrAdd(inv, 1, *secondary);
+        if (primary && TaczNbtCodec::isTaczGun(*primary, taczCfg)) {
+            recordWeaponAmmo(*TaczNbtCodec::extractGunMeta(*primary), findArmoryById(loadout.primary->baseArmoryId));
+        }
+        if (secondary && TaczNbtCodec::isTaczGun(*secondary, taczCfg)) {
+            recordWeaponAmmo(*TaczNbtCodec::extractGunMeta(*secondary), findArmoryById(loadout.secondary->baseArmoryId));
+        }
 
         if (!loadout.meleeArmoryId.empty()) {
             if (ArmoryItem const* melee = findArmoryById(loadout.meleeArmoryId);
-                melee && melee->enabled && !melee->rawItemNbtB64.empty()) {
+                melee && melee->enabled && melee->category == ArmoryCategory::Melee && !melee->rawItemNbtB64.empty()) {
                 if (auto stackOpt = TaczNbtCodec::decodeItemStack(melee->rawItemNbtB64);
-                    stackOpt && !stackOpt->isNull()) {
+                    stackOpt && !stackOpt->isNull() && !TaczNbtCodec::isTaczItemType(*stackOpt, taczCfg)) {
                     TaczNbtCodec::clearSandboxMarker(*stackOpt);
                     placeInSlotOrAdd(inv, 2, *stackOpt);
                 }
@@ -1528,10 +1571,10 @@ bool ArmoryManager::equipLoadoutToPlayer(
         int tacticalSlot = 3;
         for (auto const& tacId : loadout.tacticalArmoryIds) {
             ArmoryItem const* tac = findArmoryById(tacId);
-            if (!tac || !tac->enabled || tac->rawItemNbtB64.empty()) {
+            if (!tac || !tac->enabled || tac->category != ArmoryCategory::Tactical || tac->rawItemNbtB64.empty()) {
                 continue;
             }
-            if (auto stackOpt = TaczNbtCodec::decodeItemStack(tac->rawItemNbtB64); stackOpt && !stackOpt->isNull()) {
+            if (auto stackOpt = TaczNbtCodec::decodeItemStack(tac->rawItemNbtB64); stackOpt && !stackOpt->isNull() && !TaczNbtCodec::isTaczItemType(*stackOpt, taczCfg)) {
                 TaczNbtCodec::clearSandboxMarker(*stackOpt);
                 if (tacticalSlot <= 8) {
                     placeInSlotOrAdd(inv, tacticalSlot, *stackOpt);
@@ -1541,6 +1584,7 @@ bool ArmoryManager::equipLoadoutToPlayer(
                 }
             }
         }
+        return true;
     };
 
     bool        dispensed = false;
@@ -1551,47 +1595,48 @@ bool ArmoryManager::equipLoadoutToPlayer(
         if (slotOpt) {
             auto const uuid = player.getUuid().asString();
             if (auto customOpt = getPlayerLoadout(uuid, *slotOpt)) {
-                dispenseCustomLoadout(*customOpt);
-                dispensed = true;
+                dispensed = dispenseCustomLoadout(*customOpt);
             }
         }
     } else if (effective.starts_with("kit:")) {
         if (PresetKit const* kit = findKitById(effective.substr(4))) {
-            dispensePresetKit(*kit);
-            dispensed = true;
+            dispensed = dispensePresetKit(*kit);
         }
     }
 
     // Fallback to default kit so players never enter combat empty-handed if their ref was removed.
     if (!dispensed) {
         if (PresetKit const* defKit = findDefaultKit()) {
-            dispensePresetKit(*defKit);
-            dispensed = true;
+            ammoRequirements.clear();
+            existingAmmo.clear();
+            clearPlayerEquipment(player);
+            dispensed = dispensePresetKit(*defKit);
+            if (dispensed) outError.clear();
         } else {
             outError = "未找到可用的配装或默认预设套装";
         }
     }
 
+    if (!dispensed && outError.empty()) outError = "配装及备用套装无可发放的装备";
     if (dispensed && autoProvideAmmo) {
         int nextAmmoSlot = kAmmoRegionStartSlot;
-        for (auto const& [ammoId, stacks] : ammoRequirements) {
-            if (ammoId.empty() || existingAmmoIds.contains(ammoId)) {
-                continue;
+        for (auto const& [ammoId, desired] : ammoRequirements) {
+            int remaining = std::max(0, desired - existingAmmo[ammoId]);
+            int const stackSize = catalog ? catalog->ammoStackLimit(ammoId) : 0;
+            if (stackSize <= 0) continue;
+            if (remaining > 0 && taczCfg.provideSpareAmmoInBoxes) {
+                // beta.1 clamps native stacks-per-level to at least one. Use that lower bound
+                // so a server-specific box capacity cannot make an auto-issued box oversized.
+                int const level = std::clamp(taczCfg.defaultAmmoBoxLevel, 0, 2);
+                int const rounds = std::min(remaining, stackSize * (level + 1));
+                ItemStack box = TaczNbtCodec::createAmmoBox(ammoId, rounds, level, taczCfg);
+                if (placeAmmoItem(inv, nextAmmoSlot, box)) remaining -= rounds;
             }
-            int const totalRounds = std::max(1, stacks) * kRoundsPerAmmoStack;
-            ItemStack ammoBox =
-                TaczNbtCodec::createAmmoBox(ammoId, totalRounds, taczCfg.defaultAmmoBoxLevel, taczCfg);
-            if (!ammoBox.isNull()) {
-                placeAmmoItem(inv, nextAmmoSlot, ammoBox);
-            } else {
-                int const stackCount = std::clamp(stacks, 1, 6);
-                for (int s = 0; s < stackCount; ++s) {
-                    ItemStack ammoStack = TaczNbtCodec::createAmmoStack(ammoId, kRoundsPerAmmoStack, taczCfg);
-                    if (ammoStack.isNull()) {
-                        break;
-                    }
-                    placeAmmoItem(inv, nextAmmoSlot, ammoStack);
-                }
+            while (remaining > 0 && nextAmmoSlot <= kAmmoRegionEndSlot) {
+                int const issued = std::min(remaining, stackSize);
+                ItemStack stack = TaczNbtCodec::createAmmoStack(ammoId, issued, taczCfg);
+                if (!placeAmmoItem(inv, nextAmmoSlot, stack)) break;
+                remaining -= issued;
             }
         }
     }

@@ -36,7 +36,7 @@ describe('00-smoke: tacz-e2e server, BeDD WS, bedboo connectivity & GameMOD-Tacz
 
     const status = await env.client.server();
     assert.equal(status.ok, true);
-    assert.equal(status.port, env.info.port);
+    assert.equal(status.port, env.port);
 
     const listRes = await env.client.command('list');
     assert.equal(listRes.ok, true);

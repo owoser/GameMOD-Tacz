@@ -205,6 +205,14 @@ CREATE TABLE IF NOT EXISTS player_stats (
     updated_at     INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS player_weapon_unlocks (
+    uuid          TEXT NOT NULL,
+    item_id       TEXT NOT NULL,
+    points_paid   INTEGER NOT NULL CHECK (points_paid BETWEEN 1 AND 1000000),
+    unlocked_at   INTEGER NOT NULL,
+    PRIMARY KEY (uuid, item_id)
+);
+
 CREATE TABLE IF NOT EXISTS match_history (
     match_id      INTEGER PRIMARY KEY AUTOINCREMENT,
     room_id       TEXT NOT NULL,
@@ -215,7 +223,9 @@ CREATE TABLE IF NOT EXISTS match_history (
     mvp_uuid      TEXT NOT NULL DEFAULT '',
     mvp_name      TEXT NOT NULL DEFAULT '',
     duration_sec  INTEGER NOT NULL,
-    finished_at   INTEGER NOT NULL
+    finished_at   INTEGER NOT NULL,
+    winner_uuid   TEXT NOT NULL DEFAULT '',
+    solo_score    INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_player_stats_kills ON player_stats(kills DESC, wins DESC);
@@ -266,7 +276,25 @@ bool SqliteDb::initSchemaLocked(std::string* outError) {
     if (!execSimpleLocked("PRAGMA busy_timeout=5000;", outError)) {
         return false;
     }
-    return execSimpleLocked(kSchemaSql, outError);
+    if (!execSimpleLocked(kSchemaSql, outError)) return false;
+
+    // Upgrade 0.1.0 databases in place without losing existing match or snapshot data.
+    // Re-check under the write lock so two readers cannot try the same migration.
+    if (!execSimpleLocked("BEGIN IMMEDIATE;", outError)) return false;
+    auto addColumn = [&](char const* name, char const* sql) {
+        int const rc = sqlite3_table_column_metadata(mDb, nullptr, "match_history", name, nullptr, nullptr, nullptr,
+                                                     nullptr, nullptr);
+        return rc == SQLITE_OK || execSimpleLocked(sql, outError);
+    };
+    if (!addColumn("winner_uuid", "ALTER TABLE match_history ADD COLUMN winner_uuid TEXT NOT NULL DEFAULT '';")
+        || !addColumn("solo_score", "ALTER TABLE match_history ADD COLUMN solo_score INTEGER NOT NULL DEFAULT 0;")
+        || !execSimpleLocked("COMMIT;", outError)) {
+        auto message = mLastError;
+        (void)execSimpleLocked("ROLLBACK;", nullptr);
+        mLastError = std::move(message);
+        return false;
+    }
+    return true;
 }
 
 bool SqliteDb::open(std::filesystem::path const& dbPath, std::string* outError) {
@@ -870,6 +898,72 @@ std::vector<PlayerCareerStatsRecord> SqliteDb::getTopKillLeaders(int limit) cons
     return results;
 }
 
+std::optional<int64_t> SqliteDb::getWeaponPoints(std::string_view uuid) const {
+    std::lock_guard<std::mutex> lock(mMutex);
+    if (!mDb || uuid.empty()) return std::nullopt;
+    static constexpr auto kSql =
+        "SELECT COALESCE((SELECT kills FROM player_stats WHERE uuid=?1), 0) "
+        "- COALESCE((SELECT SUM(points_paid) FROM player_weapon_unlocks WHERE uuid=?1), 0);";
+    ScopedStmt stmt;
+    if (!stmt.prepare(mDb, kSql, mLastError)) return std::nullopt;
+    if (!bindText(stmt.get(), 1, uuid) || sqlite3_step(stmt.get()) != SQLITE_ROW) {
+        mLastError = sqlite3_errmsg(mDb);
+        return std::nullopt;
+    }
+    return std::max<int64_t>(0, sqlite3_column_int64(stmt.get(), 0));
+}
+
+bool SqliteDb::hasWeaponUnlock(std::string_view uuid, std::string_view itemId) const {
+    std::lock_guard<std::mutex> lock(mMutex);
+    if (!mDb || uuid.empty() || itemId.empty()) return false;
+    ScopedStmt stmt;
+    if (!stmt.prepare(mDb, "SELECT 1 FROM player_weapon_unlocks WHERE uuid=? AND item_id=?;", mLastError)) return false;
+    if (!bindText(stmt.get(), 1, uuid) || !bindText(stmt.get(), 2, itemId)) {
+        mLastError = sqlite3_errmsg(mDb);
+        return false;
+    }
+    int const rc = sqlite3_step(stmt.get());
+    if (rc != SQLITE_ROW && rc != SQLITE_DONE) mLastError = sqlite3_errmsg(mDb);
+    return rc == SQLITE_ROW;
+}
+
+WeaponUnlockResult SqliteDb::unlockWeapon(std::string_view uuid, std::string_view itemId, int price) {
+    std::lock_guard<std::mutex> lock(mMutex);
+    if (!mDb || uuid.empty() || itemId.empty() || price < 1 || price > 1000000) {
+        mLastError = "Weapon unlock arguments or database state are invalid";
+        return WeaponUnlockResult::Error;
+    }
+    // INSERT obtains SQLite's write lock before evaluating the SELECT. Competing
+    // purchases cannot both spend the same points, even across DB connections.
+    static constexpr auto kSql =
+        "INSERT INTO player_weapon_unlocks (uuid, item_id, points_paid, unlocked_at) "
+        "SELECT ?1, ?2, ?3, ?4 WHERE COALESCE((SELECT kills FROM player_stats WHERE uuid=?1), 0) "
+        "- COALESCE((SELECT SUM(points_paid) FROM player_weapon_unlocks WHERE uuid=?1), 0) >= ?3 "
+        "ON CONFLICT(uuid, item_id) DO NOTHING;";
+    ScopedStmt stmt;
+    if (!stmt.prepare(mDb, kSql, mLastError)) return WeaponUnlockResult::Error;
+    if (!bindText(stmt.get(), 1, uuid) || !bindText(stmt.get(), 2, itemId)
+        || sqlite3_bind_int(stmt.get(), 3, price) != SQLITE_OK
+        || sqlite3_bind_int64(stmt.get(), 4, nowEpochSeconds()) != SQLITE_OK
+        || sqlite3_step(stmt.get()) != SQLITE_DONE) {
+        mLastError = sqlite3_errmsg(mDb);
+        return WeaponUnlockResult::Error;
+    }
+    if (sqlite3_changes(mDb) == 1) return WeaponUnlockResult::Unlocked;
+
+    ScopedStmt existing;
+    if (!existing.prepare(mDb, "SELECT 1 FROM player_weapon_unlocks WHERE uuid=? AND item_id=?;", mLastError)) {
+        return WeaponUnlockResult::Error;
+    }
+    if (bindText(existing.get(), 1, uuid) && bindText(existing.get(), 2, itemId)) {
+        int const rc = sqlite3_step(existing.get());
+        if (rc == SQLITE_ROW) return WeaponUnlockResult::AlreadyOwned;
+        if (rc == SQLITE_DONE) return WeaponUnlockResult::InsufficientPoints;
+    }
+    mLastError = sqlite3_errmsg(mDb);
+    return WeaponUnlockResult::Error;
+}
+
 bool SqliteDb::insertMatchHistory(MatchHistoryRecord const& rec, int64_t* outMatchId) {
     std::lock_guard<std::mutex> lock(mMutex);
     if (mDb == nullptr) {
@@ -879,8 +973,8 @@ bool SqliteDb::insertMatchHistory(MatchHistoryRecord const& rec, int64_t* outMat
 
     static constexpr char const* kSql =
         "INSERT INTO match_history "
-        "(room_id, mode, winner_team, red_score, blue_score, mvp_uuid, mvp_name, duration_sec, finished_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);";
+        "(room_id, mode, winner_team, red_score, blue_score, mvp_uuid, mvp_name, duration_sec, finished_at, "
+        "winner_uuid, solo_score) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
 
     ScopedStmt stmt;
     if (!stmt.prepare(mDb, kSql, mLastError)) {
@@ -897,7 +991,9 @@ bool SqliteDb::insertMatchHistory(MatchHistoryRecord const& rec, int64_t* outMat
                  && bindText(stmt.get(), 6, rec.mvpUuid)
                  && bindText(stmt.get(), 7, rec.mvpName)
                  && (sqlite3_bind_int(stmt.get(), 8, rec.durationSec) == SQLITE_OK)
-                 && (sqlite3_bind_int64(stmt.get(), 9, ts) == SQLITE_OK);
+                 && (sqlite3_bind_int64(stmt.get(), 9, ts) == SQLITE_OK)
+                 && bindText(stmt.get(), 10, rec.winnerUuid)
+                 && (sqlite3_bind_int(stmt.get(), 11, rec.soloScore) == SQLITE_OK);
     if (!ok) {
         mLastError = sqlite3_errmsg(mDb);
         return false;
@@ -923,7 +1019,7 @@ std::vector<MatchHistoryRecord> SqliteDb::getRecentMatches(int limit) const {
 
     static constexpr char const* kSql =
         "SELECT match_id, room_id, mode, winner_team, red_score, blue_score, "
-        "mvp_uuid, mvp_name, duration_sec, finished_at "
+        "mvp_uuid, mvp_name, duration_sec, finished_at, winner_uuid, solo_score "
         "FROM match_history ORDER BY finished_at DESC, match_id DESC LIMIT ?;";
 
     ScopedStmt stmt;
@@ -949,6 +1045,8 @@ std::vector<MatchHistoryRecord> SqliteDb::getRecentMatches(int limit) const {
             rec.mvpName     = readText(stmt.get(), 7);
             rec.durationSec = sqlite3_column_int(stmt.get(), 8);
             rec.finishedAt  = sqlite3_column_int64(stmt.get(), 9);
+            rec.winnerUuid  = readText(stmt.get(), 10);
+            rec.soloScore   = sqlite3_column_int(stmt.get(), 11);
             results.push_back(std::move(rec));
         } else if (rc == SQLITE_DONE) {
             break;

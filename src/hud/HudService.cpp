@@ -2,6 +2,7 @@
 
 #include "core/Config.h"
 #include "integration/HologramLibFacade.h"
+#include "mode/IGameMode.h"
 
 #include "mc/network/packet/SetTitlePacket.h"
 #include "mc/network/packet/SetTitlePacketPayload.h"
@@ -104,10 +105,12 @@ void HudService::updateWaitingHud(
         }
         lines.push_back("§7----------------");
         lines.push_back("§f房间人数: §a" + std::to_string(playerCount) + "§7/" + std::to_string(room.maxPlayers));
-        lines.push_back("§c■ 红队: §f" + std::to_string(redCount) + " §7| §9■ 蓝队: §f" + std::to_string(blueCount));
+        if (isTeamMode(room.mode)) {
+            lines.push_back("§c■ 红队: §f" + std::to_string(redCount) + " §7| §9■ 蓝队: §f" + std::to_string(blueCount));
+        }
         lines.push_back("§e已准备: §a" + std::to_string(readyCount) + "§7/" + std::to_string(playerCount));
         lines.push_back("§7----------------");
-        lines.push_back("§7你的阵营: " + formatTeamTag(rp.team));
+        if (isTeamMode(room.mode)) lines.push_back("§7你的阵营: " + formatTeamTag(rp.team));
         lines.push_back("§7当前配装: §b" + (loadoutName.empty() ? std::string("未选择") : loadoutName));
         lines.push_back(rp.ready ? "§a✔ 已准备" : "§7✘ 未准备 (手持指南针)");
         (void)holo.setSidebar(playerName, title, lines);
@@ -155,7 +158,8 @@ void HudService::updateInGameHud(
     int                redScore,
     int                blueScore,
     int                remainingSec,
-    std::string const& loadoutName
+    std::string const& loadoutName,
+    ModeHudInfo const& mode
 ) {
     auto const& holoCfg = ConfigManager::getInstance().get().hologramLib;
     auto&       holo    = HologramLibFacade::getInstance();
@@ -169,10 +173,17 @@ void HudService::updateInGameHud(
         lines.reserve(9);
         lines.push_back("§7剩余时间: §f" + formatClock(remainingSec));
         lines.push_back("§7----------------");
-        lines.push_back("§c■ 红队: §f" + std::to_string(redScore) + " §7/ " + std::to_string(room.rules.targetScore));
-        lines.push_back("§9■ 蓝队: §f" + std::to_string(blueScore) + " §7/ " + std::to_string(room.rules.targetScore));
+        if (isTeamMode(room.mode)) {
+            lines.push_back("§c■ 红队: §f" + std::to_string(redScore) + " §7/ " + std::to_string(room.rules.targetScore));
+            lines.push_back("§9■ 蓝队: §f" + std::to_string(blueScore) + " §7/ " + std::to_string(room.rules.targetScore));
+        } else {
+            lines.push_back("§e个人得分: §f" + std::to_string(mode.soloScore) + " §7/ " + std::to_string(room.rules.targetScore)
+                + " · 第 " + std::to_string(std::max(1, mode.soloRank)) + " 名");
+            if (!mode.soloLeaderName.empty()) lines.push_back("§7领先: §6" + mode.soloLeaderName + " §f" + std::to_string(mode.soloLeaderScore));
+        }
+        lines.insert(lines.end(), mode.detailLines.begin(), mode.detailLines.end());
         lines.push_back("§7----------------");
-        lines.push_back("§7阵营: " + formatTeamTag(rp.team));
+        if (isTeamMode(room.mode)) lines.push_back("§7阵营: " + formatTeamTag(rp.team));
         lines.push_back("§e击杀/死亡: §a" + std::to_string(rp.stats.kills) + " §7/ §c" + std::to_string(rp.stats.deaths));
         lines.push_back("§e助攻/连杀: §b" + std::to_string(rp.stats.assists) + " §7/ §6" + std::to_string(rp.stats.streak));
         lines.push_back("§7配装: §b" + (loadoutName.empty() ? std::string("默认") : loadoutName));
@@ -180,22 +191,22 @@ void HudService::updateInGameHud(
     }
 
     if (holoCfg.enableBossBar) {
-        int const   leadScore = std::max(redScore, blueScore);
-        float const pct       = room.rules.targetScore > 0
-                                  ? std::clamp(static_cast<float>(leadScore) / static_cast<float>(room.rules.targetScore), 0.0f, 1.0f)
-                                  : 0.0f;
-        auto        color     = hologramlib::BossBarColor::White;
-        if (redScore > blueScore) {
-            color = hologramlib::BossBarColor::Red;
-        } else if (blueScore > redScore) {
-            color = hologramlib::BossBarColor::Blue;
+        bool const teamMode = isTeamMode(room.mode);
+        int const leadScore = teamMode ? std::max(redScore, blueScore) : mode.soloLeaderScore;
+        float const scoreRatio = room.rules.targetScore > 0
+            ? static_cast<float>(leadScore) / static_cast<float>(room.rules.targetScore) : 0.0f;
+        float const pct = std::clamp(mode.bossProgress >= 0.0f ? mode.bossProgress : scoreRatio, 0.0f, 1.0f);
+        auto color = hologramlib::BossBarColor::White;
+        if (teamMode && redScore > blueScore) color = hologramlib::BossBarColor::Red;
+        else if (teamMode && blueScore > redScore) color = hologramlib::BossBarColor::Blue;
+        auto text = mode.bossText;
+        if (text.empty()) {
+            text = teamMode
+                ? "§c红队 " + std::to_string(redScore) + " §7vs §9" + std::to_string(blueScore) + " 蓝队"
+                : "§e个人 " + std::to_string(mode.soloScore) + " §7| §6领先 " + std::to_string(mode.soloLeaderScore);
+            text += " §7| §f目标 " + std::to_string(room.rules.targetScore);
         }
-        (void)holo.upsertBossBar(
-            playerName,
-            "§c红队 " + std::to_string(redScore) + " §7vs §9" + std::to_string(blueScore) + " 蓝队 §7| §f目标 " + std::to_string(room.rules.targetScore),
-            pct,
-            color
-        );
+        (void)holo.upsertBossBar(playerName, text, pct, color);
     }
 }
 
@@ -206,7 +217,8 @@ void HudService::updateEndingHud(
     int                redScore,
     int                blueScore,
     std::string const& mvpName,
-    int                endingRemainingSec
+    int                endingRemainingSec,
+    ModeHudInfo const& mode
 ) {
     auto const& holoCfg = ConfigManager::getInstance().get().hologramLib;
     auto&       holo    = HologramLibFacade::getInstance();
@@ -215,7 +227,11 @@ void HudService::updateEndingHud(
     auto const  playerName = player.getRealName();
     std::string winnerStr  = "§e平局";
     auto        barColor   = hologramlib::BossBarColor::Yellow;
-    if (winner == TeamId::Red) {
+    if (mode.aborted) {
+        winnerStr = "§7对局中止（不计战绩）";
+    } else if (!isTeamMode(room.mode) && !mode.winnerName.empty()) {
+        winnerStr = "§6" + mode.winnerName + " 获胜";
+    } else if (winner == TeamId::Red) {
         winnerStr = "§c红队胜利";
         barColor  = hologramlib::BossBarColor::Red;
     } else if (winner == TeamId::Blue) {
@@ -223,10 +239,12 @@ void HudService::updateEndingHud(
         barColor  = hologramlib::BossBarColor::Blue;
     }
 
+    bool const teamMode = isTeamMode(room.mode);
     if (holoCfg.enableSidebar) {
         std::vector<std::string> lines = {
             "§7结果: " + winnerStr,
-            "§c红队: §f" + std::to_string(redScore) + " §7| §9蓝队: §f" + std::to_string(blueScore),
+            teamMode ? "§c红队: §f" + std::to_string(redScore) + " §7| §9蓝队: §f" + std::to_string(blueScore)
+                     : "§e最高得分: §f" + std::to_string(mode.soloLeaderScore),
             "§6MVP: §f" + (mvpName.empty() ? std::string("无") : mvpName),
             "§7----------------",
             "§e" + std::to_string(std::max(0, endingRemainingSec)) + " 秒后返回大厅",
@@ -242,10 +260,11 @@ void HudService::updateEndingHud(
                                   1.0f
                               )
                             : 0.0f;
+        auto const score = teamMode ? std::to_string(redScore) + ":" + std::to_string(blueScore)
+                                    : std::to_string(mode.soloLeaderScore) + " 分";
         (void)holo.upsertBossBar(
             playerName,
-            winnerStr + " §7(" + std::to_string(redScore) + ":" + std::to_string(blueScore) + ") · "
-                + std::to_string(std::max(0, endingRemainingSec)) + "s 后回大厅",
+            winnerStr + " §7(" + score + ") · " + std::to_string(std::max(0, endingRemainingSec)) + "s 后回大厅",
             pct,
             barColor
         );

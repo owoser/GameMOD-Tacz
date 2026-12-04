@@ -22,7 +22,7 @@ local llVersion = get_config("ll_version") or "26.60.10"
 add_requires("levilamina " .. llVersion, { configs = { target_type = "server" } })
 add_requires("levibuildscript")
 add_requires("nlohmann_json v3.12.0")
-add_requires("sqlite3")
+add_requires("sqlite3 3.54.0+100", {system = false})
 
 if not has_config("vs_runtime") then
     set_runtimes("MD")

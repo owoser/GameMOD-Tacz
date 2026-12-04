@@ -1,0 +1,4 @@
+* text=auto
+
+# A space-only unified-diff context line is required by git apply.
+compat/**/*.patch text eol=lf whitespace=-blank-at-eol

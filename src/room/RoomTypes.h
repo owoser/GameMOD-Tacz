@@ -321,6 +321,8 @@ struct RoomPlayer {
     uint64_t                  spawnProtectUntilTick = 0;
     uint64_t                  lastDamagedTick       = 0;
     uint64_t                  lastActiveTick        = 0;
+    uint64_t                  membershipGeneration  = 0;
+    uint64_t                  spawnedAtTick         = 0;
     uint64_t                  outOfBoundsSinceTick  = 0;
     PlayerMatchStats          stats;
     std::vector<DamageRecord> recentDamagers;

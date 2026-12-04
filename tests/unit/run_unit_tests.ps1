@@ -193,6 +193,7 @@ $sources = @(
     (Join-Path $repoRoot 'src\core\Base64.cpp'),
     (Join-Path $repoRoot 'src\core\Config.cpp'),
     (Join-Path $repoRoot 'src\mode\SpawnSelector.cpp'),
+    (Join-Path $repoRoot 'src\mode\ObjectiveRules.cpp'),
     (Join-Path $repoRoot 'src\storage\JsonStorage.cpp'),
     (Join-Path $repoRoot 'src\storage\SqliteDb.cpp')
 )

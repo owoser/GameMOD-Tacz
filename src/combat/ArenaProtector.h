@@ -28,6 +28,9 @@ public:
     void enable();
     void disable();
 
+    // Server-side precondition before inventory snapshot/replace. The fake menu is separate.
+    [[nodiscard]] static bool hasOpenVanillaScreen(Player const& player);
+    [[nodiscard]] PlayerProtectionState playerState(Player const& player) const;
     [[nodiscard]] bool shouldBlockDrop(Player const& player) const;
     [[nodiscard]] bool isProtectedArea(int dim, float x, float y, float z) const;
 

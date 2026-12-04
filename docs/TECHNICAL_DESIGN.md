@@ -1,6 +1,6 @@
 # TaCZ 枪战竞技游戏插件（GameMOD-Tacz）详细技术设计文档
 
-> **文档状态**：v1.1，保留原设计与后续规划；当前测试版的安装、已实现功能和已知限制以 [使用指南](<../README.md>) 为准。
+> **文档状态**：保留设计、数据结构草案和验收要求。命令和部署以[使用指南](<../README.md>)为准；原生改装与预览实现分别见 [TaCZ 兼容层说明](<../compat/tacz/README.md>)、[HologramLib 兼容层说明](<../compat/hologramlib/README.md>)。实测范围见[验收记录](<VERIFICATION.md>)。文档中的草案接口、Schema 示例不作为运行时或迁移契约。
 > **模组名称**：`GameMOD-Tacz`  
 > **GitHub 仓库**：`https://github.com/owoser/GameMOD-Tacz`（Public，含 `README.md`，满足 `LiteLDev/mcapi-requests` 提交前提）  
 > **工作区路径**：`E:\code\LL3\Plugins\Game`  
@@ -30,7 +30,7 @@
 
 ### 1.1 核心需求摘要
 
-1. **游戏玩法**：基于 TaCZ-Bedrock 枪械体系实现类 COD 的枪战竞技小游戏服务器。首期落地 **团队死斗（TDM，`td`）**，底层采用**通用设点 + 策略模式（`IGameMode`）**，便于后续扩展据点争夺（`dom`）、爆破（`snd`）、个人死斗（`ffa`）。
+1. **游戏玩法**：基于 TaCZ-Bedrock 枪械体系做枪战竞技。采用通用设点和独立计分/胜负规则，支持团队死斗（`td`）、据点争夺（`dom`）、爆破（`snd`）、个人死斗（`ffa`）。
 2. **多端自适应 UI（PC 优先 + 移动端预留）**：
    - 服务端根据 LeviLamina 提供的客户端平台信息（`Player::mBuildPlatform`，辅助参考 `InputMode`）自动判断终端类型。
    - **默认策略（`Auto`）**：PC 端（Windows / macOS / Linux）默认使用 **箱子 UI（HologramLib `IContainerMenu`）**；移动/手柄端（Android / iOS / 主机）默认使用 **原生表单（`ll::form::SimpleForm` / `CustomForm`）**。
@@ -138,7 +138,7 @@ flowchart TD
 | `armory/` | 军械库单品管理、预设套装管理、玩家自定义配装方案、TaCZ NBT 编解码、原生改枪沙盒与白名单审计 | 所有发往玩家背包的武器必须经此模块审计生成 |
 | `ui/` | 终端平台识别（`DeviceDetector`）、`IUiRouter`、PC 端 `ChestUiRenderer`、移动/表单端 `FormUiRenderer` | 两个渲染器共享同一套 `UiViewModel`，业务逻辑零重复 |
 | `hud/` | 逐玩家 `ISidebar`、`IBossBar`、Title/ActionBar、强制关闭表单 `IFormControl`、维度切换后 HUD 重建 | 封装玩家离线/跨维时的资源自动回收 |
-| `combat/` | `ActorHurtEvent` 友伤屏蔽与致死拦截、助攻窗口、无缝复活（`IPlayerVisibility`/`IActorEffect`）、出生无敌保护、呼吸回血、越界警告 | 不让房内玩家进入原版死亡界面与掉落物品 |
+| `combat/` | 原生伤害钩子、兼容版 TaCZ 命中前策略、助攻窗口、无缝复活、出生保护、呼吸回血及越界警告 | 竞技死亡不触发原版死亡或掉落流程 |
 | `storage/` | JSON 仓储（配置/房间/军械库/套装）+ SQLite 仓储（偏好/方案/原背包快照/战绩） | 快照落盘先于清包，保障崩服可 100% 恢复 |
 | `integration/` | `HologramLibFacade`（启动时校验 `HOLOGLIB_API_VERSION >= 0x012B00` 与 `abiCompatible`）与 `TaczAdapter` | 集中处理外部前置库的 ABI 与协议兼容 |
 
@@ -212,7 +212,7 @@ struct GlobalLobbyConfig {
     Location spawn             = {};
     bool     protectLobby      = true;  // 大厅内禁止破坏/PVP
     bool     healOnReturn      = true;  // 返回大厅时恢复满血满饥饿并清除负面效果
-    bool     giveLobbyCompass  = false; // 可选：在大厅是否发放快速加入指南针
+    bool     giveLobbyCompass  = false; // 旧设计保留字段；仅在加入房间后发放菜单指南针，避免修改大厅玩家原背包
 };
 
 } // namespace gamemod_tacz
@@ -617,7 +617,7 @@ std::optional<ItemStack> decodeItemStack(std::string const& b64) {
 ### 5.4 弹药自动配发策略
 
 为避免玩家改枪后忘带对应口径子弹导致进场打空气：
-- 管理员在军械库上架每把枪时登记 `defaultAmmoId` 与 `defaultAmmoStacks`（默认 3 组，或配置为 1 个装有指定发数的 `tacz:ammo_box`）。
+- 管理员在军械库上架每把枪时登记 `defaultAmmoId` 与 `defaultAmmoStacks`（主武器默认 3 组，副武器 2 组）。`tacz.provideSpareAmmoInBoxes` 可把每种合适弹药的一部分先装入一个非创造弹药盒，剩余以散装发放。盒子等级为 `0..2`，装量取上游允许范围的保守下界。
 - 玩家保存自定义方案或出战发放装备时，系统根据主武器、副武器的 `defaultAmmoId` **自动生成配套满弹匣 + 备弹/弹药盒** 放入背包固定区间（槽位 `9..17`），完全无需玩家手动挑子弹。
 
 ---
@@ -664,8 +664,8 @@ stateDiagram-v2
    - **槽 0（信标/木棍）· 集结区传送点**：右键方块或空气（脚下），设置等待区坐标；**同时记录 OP 当前 `dimension`、`yaw`、`pitch`**。
    - **槽 1（红色染料）· 红队出生点池**：右键方块**追加**红队复活点（自动将 Y 抬高 `+1.0` 至方块顶面并对齐中心 `.5`，记录 OP 朝向）；**潜行+右键**移除距准星最近（2.5 格内）的红队点位。
    - **槽 2（蓝色染料）· 蓝队出生点池**：同上管理蓝队复活点池。
-   - **槽 3（木斧）· 战场边界围栏（可选）**：左键点 1 / 右键点 2 框选 `ArenaBounds`（自动校验两点位于同一维度）。
-   - **槽 4（模式扩展点位工具，预留）**：在 `td` 模式闲置；未来 `dom` / `snd` 模式自动切换为 A/B/C 点或包点标注器。
+   - **槽 3（木斧）· 战场边界围栏（可选）**：两次右键框选 `ArenaBounds`（自动校验两点位于同一维度）。
+   - **槽 4 · 模式点位工具**：`dom` / `snd` 用于设置据点或包点（潜行右键切换目标），`ffa` 用于添加或删除中立出生点，`td` 不使用。
    - **槽 7（屏障）· 撤销上一步**（基于 `SetupAction` 命令栈，支持撤回误点）。
    - **槽 8（绿宝石）· 打开房间参数表单 / 校验并保存**（与 `/game save` 等效）。
 2. **HologramLib 实时 3D 标点**：
@@ -691,7 +691,7 @@ stateDiagram-v2
     5. 将快照标记为 `RESTORED` 并删除。
   - **断线重连 / 服务器崩服自愈**：
     - `PlayerDisconnectEvent`：若玩家在房内或编辑模式/改枪沙盒中，立即从房间移除并触发人数/胜负重算，**但保留 SQLite 中 `ACTIVE` 快照**。
-    - `PlayerJoinEvent`：每次玩家上线检查 `player_snapshots` 是否存在 `ACTIVE` 记录；一旦命中，说明上次异常掉线或服务器崩溃，立即执行「清掉残留枪械 -> 还原原背包 -> 统一传送回全局大厅 -> 清理快照」，彻底杜绝崩溃吞包与带枪出图漏洞！
+    - `PlayerJoinEvent`：上线时检查 `player_snapshots` 中的 `ACTIVE` 记录，先解码校验整份快照，再清理临时物品、还原背包与基础状态。房间恢复回全局大厅；选点及独立改枪沙盒按各自上下文恢复。服务端确认玩家数据持久化后才删除快照，失败时保留快照待排查。
 
 ---
 
@@ -699,17 +699,17 @@ stateDiagram-v2
 
 ### 7.1 伤害拦截、击杀归属与无缝复活流程
 
-1. **监听 `ll::event::entity::ActorHurtEvent`**（`Cancellable`）：
-   - 若受害者不在 `InGame` 房间中，或在 `Waiting`/`Preparing`/`Countdown`/`Ending` 阶段：对房内玩家直接 `ev.cancel()`（无敌防互殴）。
+1. **原生伤害入口**：`ActorHurtEvent` 不覆盖所有 native 路径。玩家使用已导出的 `Player::$_hurt`，非玩家补拦 `Actor::hurt`。兼容版 TaCZ 会更早在枪弹/爆炸副作用前请求授权；伤害层再次核对：
+   - 房内未到战斗阶段的玩家、复活等待的玩家以及受保护大厅/沙盒中的玩家不参与 PvP；正常世界中不受 GameMOD 管理的玩家保留原版规则。
    - 若处于 `InGame`：
-     - 解析真实攻击者：从 `ev.source()` 提取 `getDamagingEntityUniqueID()` / `getEntityUniqueID()`，追踪弹射物所属者（Owner）以定位真正开枪的玩家。
-     - **友军免伤**：若 `attacker.team == victim.team && !room.rules.friendlyFire` -> `ev.cancel()`。
-     - **出生无敌保护**：若 `currentTick < victim.spawnProtectUntilTick` -> `ev.cancel()`；反之，一旦受保护玩家主动攻击他人或开火（检测到伤害输出或弹药数下降），立即置 `spawnProtectUntilTick = 0` 提前解除无敌。
+     - 解析真实攻击者：从 `ActorDamageSource` 提取伤害实体 ID 与所属者 ID，交叉校验弹体的发射者、房间、回合及出生代次，不以命中时手上的枪代替发射记录。
+     - **友军免伤**：同队且禁用友伤时拒绝伤害；`ffa` 不以队伍决定敌我。
+     - **出生无敌保护**：当前 tick 尚在保护窗口时拒绝受保护者遭到攻击；受保护玩家主动攻击他人或实际发射弹体会提前结束自己的保护。
      - **记录助攻与脱战计时**：写入 `victim.recentDamagers`（保留最近 `assistWindowSec` 内伤害记录），更新 `victim.lastDamagedTick`。
-     - **致死拦截（零红屏无缝死亡）**：当 `victim.getHealth() - ev.damage() <= 0.0f` 时：
-       1. 调用 `ev.cancel()` 阻止原版死亡与物品掉落；
-       2. 立即把 `victim` 设为 `alive = false`，恢复满血以避免客户端血条抖动，调用 `HologramLib::actorEffects().playDeath(victimRid)` 给其他玩家播放倒地动画；
-       3. 调用 `HologramLib::playerVisibility().setHidden(victimName, true)` 隐身并短暂固定视角/冻结移动，向受害者显示 Title：`§c你被 [击杀者] 击杀` / `§e3 秒后复活（点击指南针可切换下次配装）`；
+     - **致死拦截（不进入原版死亡流程）**：当插件判定为竞技死亡时：
+       1. 不调用原版致死伤害，从而避免进入原版死亡和掉落流程；
+       2. 立即把 `victim` 设为 `alive = false`，恢复满血以避免客户端血条抖动，用短暂受伤动画提示（不发原版死亡动画包，避免客户端切入死亡流程）；
+       3. 调用 `HologramLib::playerVisibility().setHidden(victimName, true)` 隐身并短暂固定视角/冻结移动，向受害者显示 Title：`§c你被 [击杀者] 击杀` / `§e等待复活（点击指南针可切换下次配装；爆破等待下一回合）`；
        4. 结算击杀者 `+1` 击杀、更新连杀、队伍比分 `+1`、给助攻窗口内其他友军 `+1` 助攻、向全房推送 Killfeed；若启用 `bonusMagOnKill`，给击杀者补发 1 个对应弹匣备弹；
        5. 检查是否达到 `targetScore`，若达到立即转入 `Ending`；否则注册 `respawnDelaySec` 后执行智能复活。
 2. **智能防堵复活点选点算法（`SpawnSelector`）**：
@@ -742,8 +742,8 @@ stateDiagram-v2
 
 | 专项议题 | 处理策略 |
 | --- | --- |
-| **子弹/爆炸物破坏地图** | 1. 启动文档推荐在 TaCZ 服务端配置中关闭方块破坏（子弹碎玻璃、手雷炸方块）；<br>2. 插件侧同时监听方块破坏事件与爆炸受影响方块列表，若坐标位于任一房间 `ArenaBounds`（或战场附近保护半径）内，直接清空爆炸破坏方块列表并取消方块破坏，形成双保险。 |
-| **爆头与击杀武器名称识别** | 在 `ActorHurtEvent` 中优先读取 TaCZ 伤害源子类型/元数据；同时记录攻击者当时主手物品的 `GunId`（通过 `TaczNbtCodec` 抽取）用于 Killfeed 播报武器名（如 `§cPlayerA §7[M4A1] ☠ §9PlayerB`）。 |
+| **子弹/爆炸物破坏地图** | 1. 在 TaCZ 自身关闭碎玻璃、爆炸地形破坏和点火；<br>2. GameMOD 用房间边界和大厅/点位附近的保护范围拦截原版破坏、放置和爆炸写入；匹配兼容版 TaCZ 会额外在枪弹、爆炸回调执行前授权。边界禁止跨维度，不承担未知第三方插件直接写世界的保证。 |
+| **爆头与击杀武器名称识别** | 在弹体发射时锁定武器和房间代次；兼容版 TaCZ 在同步伤害调用中提供精确的爆头标志。普通 TaCZ 不提供此标志，不以伤害倍数猜测。击杀播报使用发射时的武器名（如 `§cPlayerA §7[M4A1] ☠ §9PlayerB`）。 |
 | **禁止房内拾取/丢弃/交互** | 监听 `PlayerPickUpItemEvent`、丢弃物品包、`PlayerInteractBlockEvent`（阻断打开地图装饰箱子、工作台、TaCZ 枪匠台），房间内设为 `GameType::Adventure` 冒险模式，防止任何地图污染。 |
 | **敌我阵营辨识** | 启用 `equipTeamArmorMarker` 时，给头盔槽强制穿戴不可脱下的红/蓝染色皮革帽（附带不可破坏与自定义名），并在聊天/计分板/悬浮名显示队色前缀；同时评估对 TaCZ 爆头伤害的护甲减伤影响（必要时保持无护甲减伤或统一红蓝双方完全等价护甲值，保证公平）。 |
 
@@ -820,6 +820,7 @@ plugins/GameMOD-Tacz/
   "tacz": {
     "blockExplosiveTerrainDamage": true,
     "blockBulletGlassBreak": true,
+    "provideSpareAmmoInBoxes": false,
     "defaultAmmoBoxLevel": 1,
     "gunItemId": "tacz:modern_kinetic_gun",
     "attachmentItemId": "tacz:attachment",
@@ -1100,7 +1101,7 @@ CREATE TABLE IF NOT EXISTS match_history (
 | `/game setlobby` | 将 OP 当前所在**维度 + 坐标 + 朝向**设为全局大厅出生点 |
 | `/game armory add <category> <id> <displayName> [bare\|preset]` | 手持物品上架到军械库（自动抓取完整 TaCZ NBT）；支持 `import-chest <category>` 批量导入目标箱内全部配件/武器 |
 | `/game armory remove\|list [category]` | 下架或查看军械库条目 |
-| `/game kit create\|update <kitId> <displayName> [inv\|chest] [default]` | 从 OP 背包或准星所指箱子创建/更新预设套装（`chest` 自动绑定 `IContainerPreview` 预览箱） |
+| `/game kit create\|update <kitId> <displayName> [--from inv\|chest\|hand] [--default]` | 从 OP 背包或准星所指箱子创建/更新预设套装（`chest` 自动绑定 `IContainerPreview` 预览箱） |
 | `/game kit delete\|list` | 删除或列出预设套装 |
 | `/game reload` | 热重载 `config.json`、`armory.json`、`kits.json`（不中断正在进行的对局） |
 
@@ -1155,7 +1156,7 @@ E:\code\LL3\Plugins\Game\
 │   ├── hud/
 │   │   └── HudService.h / .cpp          # ISidebar / IBossBar / Title / 跨维度重建
 │   ├── combat/
-│   │   ├── CombatEngine.h / .cpp        # ActorHurtEvent 拦截、友伤、助攻、无缝复活、呼吸回血
+│   │   ├── CombatEngine.h / .cpp        # 原生伤害拦截、友伤、助攻、复活、呼吸回血
 │   │   └── ArenaProtector.h / .cpp      # 越界检测、防破坏/爆炸拦截、防丢弃与防容器交互
 │   ├── storage/
 │   │   ├── JsonStorage.h / .cpp         # 房间 / 军械库 / 套装原子写盘（写临时文件后 rename）
@@ -1529,7 +1530,7 @@ GameMOD-Tacz 是基于 LeviLamina + TaCZ-Bedrock 的枪战竞技小游戏服务�
 | 切换冒险/生存模式 | `Player::setPlayerGameType(GameType)`（`Player::$setPlayerGameType`） | `MCAPI` | **`Player::_setPlayerGameType` 为 `MCNAPI`**，禁止调用内部下划线版 |
 | 完整物品 NBT 序列化 | `SaveContextFactory::createCloneSaveContext()` + `ItemStackBase::save(SaveContext const&)` + `ItemStack::fromTag(CompoundTag const&)` + `CompoundTag::toBinaryNbt` / `fromBinaryNbt` | `MCAPI` / `LLNDAPI` | — |
 | 原生表单与事件 | `ll::form::SimpleForm` / `CustomForm`、`ll::event::*`、`ll::command::CommandRegistrar` | `LLAPI` | — |
-| 虚拟箱子/预览/HUD/隐身/复活 | `HologramLib` 纯虚 ABI 接口（`HologramLib.lib`） | 独立前置 DLL | `ILocatorBar` 已移除，严禁调用 |
+| 虚拟箱子/预览/HUD/隐身/复活 | 启动时校验 `HologramLib.dll` 导出的 ABI 后调用纯虚接口；不依赖 `.lib` | 独立前置 DLL | `ILocatorBar` 已移除，严禁调用 |
 
 > **重点留意的高风险区（后续编码需实测验证）**：`Explosion` 爆炸破坏方块拦截、`Player` 丢弃物品/容器移动拦截、饱食度/饱和度直接属性写入（`MutableAttribute`）、以及 `TaCZ-Bedrock` 伤害源深层追踪。这些区域一旦在编译时触发任何 `MCNAPI` `LNK2019`，即刻触发 12.1 停机上报流程。
 
@@ -1557,4 +1558,6 @@ GameMOD-Tacz 是基于 LeviLamina + TaCZ-Bedrock 的枪战竞技小游戏服务�
 | **M2 · 双端 UI 与军械库基础** | `DeviceDetector` (`BuildPlatform` 自动判断 + `/game ui` 手动切换)、`ChestUiRenderer` (`IContainerMenu` + `IContainerPreview`)、`FormUiRenderer`、管理员军械库与预设套装上架 | 通过 `L2` 选队/选装/箱子与表单互切/容器只读预览用例 |
 | **M3 · 高自由度改枪系统** | 玩家 5 套自定义方案、预设二次改造、裸枪自由装配（菜单式 + 原生 3D 改枪沙盒）、`WhitelistAuditor` 配件白名单与防刷审计、弹药自动配发 | 通过 `L2` 改枪保存、非白名单配件拦截、异常退出沙盒零泄露用例 |
 | **M4 · 团队死斗战斗闭环** | `TeamDeathmatchMode`、TaCZ 伤害归属/友伤屏蔽/防破坏、无红屏无缝复活、智能防堵复活点、呼吸回血、侧边栏/Boss条、MVP 结算与战绩入库 | 通过 `L3` 实弹交火全流程回归测试，达成可开服公测状态 |
-| **M5 · 后续演进（二期）** | 占点 (`dom`) / 爆破 (`snd`) / 个人死斗 (`ffa`) 模式、Android 端 LL 加载器发布后的触屏表单专项打磨、击杀经济与武器解锁体系 | 新增对应模式 E2E 用例集 |
+| **M5 · 扩展玩法** | 据点争夺 (`dom`)、爆破 (`snd`)、个人死斗 (`ffa`)、击杀点与武器解锁 | Be.D.D. 多人对局验证模式目标、结算及击杀点；解锁持久化与防重复扣费由单测验证 |
+
+Android 端 LeviLamina/TaCZ 客户端支持及触屏专项验收取决于对应运行时正式可用，不是本 Windows x64 交付的兼容承诺。

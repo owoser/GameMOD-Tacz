@@ -3,11 +3,13 @@
 #include "armory/ArmoryManager.h"
 #include "armory/GunsmithSandbox.h"
 #include "armory/TaczNbtCodec.h"
+#include "armory/WeaponProgression.h"
 #include "core/Config.h"
 #include "room/RoomManager.h"
 #include "setup/SetupSession.h"
 #include "storage/PlayerSnapshotStore.h"
 #include "ui/DeviceDetector.h"
+#include "ui/UiRouter.h"
 
 #include "ll/api/command/CommandHandle.h"
 #include "ll/api/command/CommandRegistrar.h"
@@ -47,9 +49,12 @@ struct RuleArgs { std::string room, key; CommandRawText value; };
 struct UiArgs { std::string style; };
 enum class GunsmithAction { save, cancel };
 struct GunsmithArgs { GunsmithAction action; };
+enum class GunsmithWeapon { primary, secondary };
+struct GunsmithEnterArgs { int slot; GunsmithWeapon weapon; };
 enum class ForceAction { start, stop };
 struct ForceArgs { ForceAction action; std::string room; };
 struct IdArg { std::string id; };
+struct ArmoryPriceArgs { std::string id; int killPoints; };
 struct ArmoryAddArgs {
     std::string category, id, name;
     CommandRawText options;
@@ -223,7 +228,7 @@ void toggleReady(CommandOrigin const& origin, CommandOutput& out) {
         out.error("只能在房间等待区切换准备状态");
         return;
     }
-    if (!rp->ready && rp->team != TeamId::Red && rp->team != TeamId::Blue) {
+    if (!rp->ready && isTeamMode(room->config().mode) && rp->team != TeamId::Red && rp->team != TeamId::Blue) {
         out.error("请先选择队伍");
         if (sCallbacks.openTeam) sCallbacks.openTeam(*player);
         return;
@@ -236,6 +241,18 @@ void toggleReady(CommandOrigin const& origin, CommandOutput& out) {
     bool const wasReady = rp->ready;
     std::string error;
     respond(out, room->toggleReady(*player, rooms().currentTick(), error), error, wasReady ? "已取消准备" : "已准备");
+}
+
+void interactObjective(CommandOrigin const& origin, CommandOutput& out) {
+    auto* player = requirePlayer(origin, out);
+    if (!player || !requireNoSetup(*player, out) || !requireNoSandbox(*player, out)) return;
+    auto* room = rooms().findPlayerRoom(player->getUuid().asString());
+    if (!room) {
+        out.error("你不在可操作目标的房间");
+        return;
+    }
+    std::string error;
+    respond(out, room->interactObjective(*player, rooms().currentTick(), error), error, "已开始操作目标，请留在目标范围内");
 }
 
 void showUiPreference(Player& player, CommandOutput& out) {
@@ -283,17 +300,71 @@ void showLoadout(CommandOrigin const& origin, CommandOutput& out) {
     if (openUi(sCallbacks.openLoadout, *player, out)) out.success("已打开配装中心");
 }
 
-void gunsmith(CommandOrigin const& origin, CommandOutput& out, GunsmithArgs const&) {
-    if (!requirePlayer(origin, out)) return;
-    out.error("原生改枪沙盒暂未开放；请通过 /game loadout 管理配装");
+void gunsmithStatus(CommandOrigin const& origin, CommandOutput& out) {
+    auto* player = requirePlayer(origin, out);
+    if (!player) return;
+    if (sandbox().isInSandbox(player->getUuid().asString())) {
+        out.success("改枪沙盒进行中。/game gunsmith save 保存，/game gunsmith cancel 放弃。");
+        return;
+    }
+    std::string error;
+    if (!sandbox().canEnter(*player, error)) out.error("{}；仍可使用 /game loadout 管理配装", error);
+    else out.success("/game gunsmith enter <方案槽位> <primary|secondary>，或从自定义配装菜单进入。");
+}
+
+void enterGunsmith(CommandOrigin const& origin, CommandOutput& out, GunsmithEnterArgs const& args) {
+    auto* player = requirePlayer(origin, out);
+    if (!player) return;
+    std::string error;
+    bool const ok = sandbox().enter(*player, args.slot, args.weapon == GunsmithWeapon::primary, rooms().currentTick(), error);
+    if (ok) UiRouter::getInstance().closeAllUi(*player);
+    respond(out, ok, error, "已进入原生改枪沙盒");
+}
+
+void gunsmith(CommandOrigin const& origin, CommandOutput& out, GunsmithArgs const& args) {
+    auto* player = requirePlayer(origin, out);
+    if (!player) return;
+    std::string error;
+    bool const save = args.action == GunsmithAction::save;
+    bool const ok = save ? sandbox().saveAndExit(*player, error) : sandbox().cancelAndExit(*player, error);
+    respond(out, ok, error, save ? "已保存配装并退出改枪沙盒" : "已取消改枪并退出沙盒");
+}
+
+void showWeaponPoints(CommandOrigin const& origin, CommandOutput& out) {
+    auto* player = requirePlayer(origin, out);
+    if (!player) return;
+    auto const points = WeaponProgression::getInstance().points(player->getUuid().asString());
+    if (points) out.success("击杀点：{} · /game unlock <武器 ID>", *points);
+    else out.error("无法读取击杀点，余额未变更");
+}
+
+void unlockWeapon(CommandOrigin const& origin, CommandOutput& out, IdArg const& args) {
+    auto* player = requirePlayer(origin, out);
+    if (!player || !requireNoSetup(*player, out) || !requireNoSandbox(*player, out)) return;
+    if (auto const* room = rooms().findPlayerRoom(player->getUuid().asString()); room && !isWaiting(room->state())) {
+        out.error("请在大厅或等待区解锁武器");
+        return;
+    }
+    auto const item = armory().findItem(args.id);
+    if (!item || !item->enabled || (item->category != ArmoryCategory::Primary && item->category != ArmoryCategory::Secondary)) {
+        out.error("该主/副武器不存在或已下架");
+        return;
+    }
+    switch (WeaponProgression::getInstance().unlock(player->getUuid().asString(), *item)) {
+    case WeaponUnlockResult::Unlocked: out.success("已解锁 {}（消耗 {} 击杀点）", item->displayName, item->requiredKills); break;
+    case WeaponUnlockResult::AlreadyOwned: out.success("{} 已可使用，无需再次付费", item->displayName); break;
+    case WeaponUnlockResult::InsufficientPoints: out.error("击杀点不足，解锁 {} 需要 {} 点", item->displayName, item->requiredKills); break;
+    case WeaponUnlockResult::Error: out.error("无法解锁武器，请联系管理员"); break;
+    }
 }
 
 void newRoom(CommandOrigin const& origin, CommandOutput& out, NewRoomArgs const& args) {
     if (!requireOperator(origin, out)) return;
     auto* player = requirePlayer(origin, out);
     if (!player || !requireUnoccupied(*player, out)) return;
-    if (parseGameMode(args.mode) != GameModeType::TeamDeathmatch) {
-        out.error("目前只支持团队死斗模式：td");
+    auto const mode = parseGameMode(args.mode);
+    if (!mode) {
+        out.error("可用的游戏模式：td（团队死斗）、dom（占点）、snd（爆破）、ffa（个人死斗）");
         return;
     }
     if (!requireRoomNotEditing(args.room, out)) return;
@@ -307,7 +378,7 @@ void newRoom(CommandOrigin const& origin, CommandOutput& out, NewRoomArgs const&
         out,
         setup().startNew(
             *player,
-            GameModeType::TeamDeathmatch,
+            *mode,
             args.room,
             args.maxPlayers.value_or(defaults.maxPlayers),
             args.minPlayers.value_or(defaults.minPlayers),
@@ -569,6 +640,12 @@ void removeArmoryItem(CommandOrigin const& origin, CommandOutput& out, IdArg con
     respond(out, armory().removeItem(args.id, error), error, "已下架军械库物品");
 }
 
+void priceWeapon(CommandOrigin const& origin, CommandOutput& out, ArmoryPriceArgs const& args) {
+    if (!requireOperator(origin, out)) return;
+    std::string error;
+    respond(out, armory().setWeaponUnlockPrice(args.id, args.killPoints, error), error, "已保存武器解锁价格");
+}
+
 void listArmory(CommandOrigin const& origin, CommandOutput& out, ArmoryListArgs const& args) {
     if (!requireOperator(origin, out)) return;
     auto const cat = args.category.empty() ? std::nullopt : parseArmoryCategory(args.category);
@@ -583,6 +660,7 @@ void listArmory(CommandOrigin const& origin, CommandOutput& out, ArmoryListArgs 
         text += item.id + " — " + item.displayName + " [";
         text += toString(item.category);
         text += ']';
+        if (item.requiredKills > 0) text += " (解锁 " + std::to_string(item.requiredKills) + " 点)";
         if (!item.enabled) text += " (已禁用)";
     }
     out.success(text.empty() ? "军械库没有匹配的物品" : text);
@@ -610,14 +688,10 @@ void writeKit(CommandOrigin const& origin, CommandOutput& out, KitWriteArgs cons
             continue;
         }
         if (option == "--from" && !(options >> option)) {
-            out.error("--from 需要来源：inv 或 chest");
+            out.error("--from 需要来源：hand、inv 或 chest");
             return;
         }
-        if (option == "hand") {
-            out.error("暂不支持从手持物品创建套装；请使用 --from inv 或 --from chest");
-            return;
-        }
-        if (option != "inv" && option != "chest") {
+        if (option != "hand" && option != "inv" && option != "chest") {
             out.error("未知的套装选项：{}", option);
             return;
         }
@@ -634,6 +708,8 @@ void writeKit(CommandOrigin const& origin, CommandOutput& out, KitWriteArgs cons
         auto const loc = targetChest(*player, out);
         if (!loc) return;
         saved = armory().createOrUpdateKitFromChest(*level, *loc, args.id, args.name, isDefault, error);
+    } else if (source == "hand") {
+        saved = armory().createOrUpdateKitFromHand(*player, args.id, args.name, isDefault, error);
     } else {
         saved = armory().createOrUpdateKitFromInventory(*player, args.id, args.name, isDefault, error);
     }
@@ -673,13 +749,16 @@ void registerPlayerCommands(CommandHandle& cmd) {
     cmd.overload<RoomArg>().text("go").required("room").execute(&joinRoom);
     cmd.overload().text("quit").execute(&quitRoom);
     cmd.overload().text("ready").execute(&toggleReady);
+    cmd.overload().text("objective").execute(&interactObjective);
     cmd.overload().text("ui").execute(&queryUi);
     cmd.overload<UiArgs>().text("ui").required("style").execute(&setUi);
     cmd.overload().text("loadout").execute(&showLoadout);
-    cmd.overload().text("gunsmith").execute([](CommandOrigin const& origin, CommandOutput& out) {
-        gunsmith(origin, out, GunsmithArgs{});
-    });
+    cmd.overload().text("points").execute(&showWeaponPoints);
+    cmd.overload<IdArg>().text("unlock").required("id").execute(&unlockWeapon);
+    cmd.overload().text("gunsmith").execute(&gunsmithStatus);
     cmd.overload<GunsmithArgs>().text("gunsmith").required("action").execute(&gunsmith);
+    cmd.overload<GunsmithEnterArgs>().text("gunsmith").text("enter").required("slot").required("weapon")
+        .execute(&enterGunsmith);
 }
 
 void registerRoomAdminCommands(CommandHandle& cmd) {
@@ -709,6 +788,7 @@ void registerArmoryCommands(CommandHandle& cmd) {
     cmd.overload<ArmoryCategoryArgs>()
         .text("armory").text("import-chest").required("category").optional("slot")
         .execute(&importArmoryChest);
+    cmd.overload<ArmoryPriceArgs>().text("armory").text("price").required("id").required("killPoints").execute(&priceWeapon);
     cmd.overload<IdArg>().text("armory").text("remove").required("id").execute(&removeArmoryItem);
     cmd.overload<ArmoryListArgs>().text("armory").text("list").optional("category").execute(&listArmory);
     cmd.overload<KitWriteArgs>()

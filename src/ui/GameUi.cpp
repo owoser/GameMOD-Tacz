@@ -2,6 +2,7 @@
 
 #include "armory/ArmoryManager.h"
 #include "armory/GunsmithSandbox.h"
+#include "armory/WeaponProgression.h"
 #include "core/Config.h"
 #include "room/RoomManager.h"
 #include "setup/SetupSession.h"
@@ -138,8 +139,8 @@ void openEditor(Player& player, int slot) {
     CustomEditorVm vm;
     vm.slotIndex = slot;
     vm.name = "方案 " + std::to_string(slot);
-    // Native refit hands out real stacks; keep it unavailable until transfer and death isolation pass on a real client.
-    vm.allowGunsmithSandbox = false;
+    std::string sandboxError;
+    vm.allowGunsmithSandbox = GunsmithSandbox::getInstance().canEnter(player, sandboxError);
     vm.allSlots = slotSummaries(id, {});
     if (auto loadout = armory().getPlayerLoadout(id, slot)) {
         vm.name = loadout->name;
@@ -179,7 +180,14 @@ void openArmory(Player& player, int slot, ArmoryCategory category, bool primary,
     vm.forPrimaryWeapon = primary;
     vm.title = "选择" + std::string(toDisplayName(category));
     vm.page = page;
-    for (auto const& item : armory().getEnabledItems(category)) vm.items.push_back(describe(item, ""));
+    auto const id = uuid(player);
+    for (auto const& item : armory().getEnabledItems(category)) {
+        auto entry = describe(item, "");
+        if (!WeaponProgression::getInstance().hasWeaponAccess(id, item)) {
+            entry.lore.push_back("§e" + std::to_string(item.requiredKills) + " 击杀点解锁 · /game unlock " + item.id);
+        }
+        vm.items.push_back(std::move(entry));
+    }
     ui().showArmoryPicker(player, vm);
 }
 
@@ -201,7 +209,8 @@ void openAttachments(Player& player, int slot, bool primary, AttachmentSlot atta
     vm.page = page;
     vm.currentAttachmentId = weapon->attachments[static_cast<std::size_t>(attachmentSlot)];
     vm.weaponDisplayName = base->displayName;
-    for (auto const& item : armory().getAttachmentsForSlot(attachmentSlot, base->id)) {
+    auto const trusted = armory().trustedGunTemplateForLoadout(*loadout, primary);
+    for (auto const& item : armory().getAttachmentsForSlot(attachmentSlot, base->id, trusted)) {
         vm.options.push_back(describe(item, vm.currentAttachmentId));
     }
     ui().showAttachmentPicker(player, vm);
@@ -227,6 +236,10 @@ void openGameLoadout(Player& player) { showLoadout(player, false); }
 void openGameTeam(Player& player) {
     const auto id = uuid(player);
     if (auto* room = rooms().findPlayerRoom(id); room && waiting(room->state()) && editAllowed(player)) {
+        if (!isTeamMode(room->config().mode)) {
+            feedback(player, "个人死斗无需选择队伍。");
+            return;
+        }
         ui().showTeamSelect(player, room->toTeamSelectVm(id));
     } else {
         feedback(player, "请在房间等待阶段选择队伍。");
@@ -310,6 +323,12 @@ void wireGameUi() {
         if (!editAllowed(p)) return;
         std::string error;
         if (armory().renameCustomSlot(uuid(p), slot, name, error)) openEditor(p, slot);
+        else feedback(p, error);
+    };
+    callbacks.onEnterGunsmithSandbox = [](Player& p, int slot, bool primary) {
+        if (!editAllowed(p)) return;
+        std::string error;
+        if (GunsmithSandbox::getInstance().enter(p, slot, primary, rooms().currentTick(), error)) ui().closeAllUi(p);
         else feedback(p, error);
     };
     callbacks.onOpenSettings = [](Player& p) {

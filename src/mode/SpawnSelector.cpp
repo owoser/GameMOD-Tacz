@@ -17,7 +17,8 @@ float SpawnSelector::scoreCandidate(
     Location const&              candidate,
     std::vector<Location> const& aliveEnemies,
     uint64_t                     currentTick,
-    SpawnSelectorConfig const&   cfg
+    SpawnSelectorConfig const&   cfg,
+    SpawnExposure                exposure
 ) const noexcept {
     bool  hasSameDimEnemy = false;
     float minDist         = std::numeric_limits<float>::infinity();
@@ -38,6 +39,9 @@ float SpawnSelector::scoreCandidate(
 
     if (hasSameDimEnemy && minDist < cfg.minSafeDistance) {
         score -= cfg.tooClosePenalty;
+    }
+    if (hasSameDimEnemy && exposure == SpawnExposure::Exposed) {
+        score -= cfg.enemyLosPenalty;
     }
 
     if (cfg.recentReuseWindowTicks > 0) {
@@ -62,10 +66,11 @@ float SpawnSelector::scoreCandidate(
 }
 
 std::optional<size_t> SpawnSelector::selectBestIndex(
-    std::vector<Location> const& candidates,
-    std::vector<Location> const& aliveEnemies,
-    uint64_t                     currentTick,
-    SpawnSelectorConfig const&   cfg
+    std::vector<Location> const&   candidates,
+    std::vector<Location> const&   aliveEnemies,
+    uint64_t                       currentTick,
+    SpawnSelectorConfig const&     cfg,
+    std::span<SpawnExposure const> exposure
 ) {
     if (candidates.empty()) {
         return std::nullopt;
@@ -94,8 +99,10 @@ std::optional<size_t> SpawnSelector::selectBestIndex(
         return lhs < rhs;
     };
 
+    bool const hasExposureSamples = exposure.size() == candidates.size();
     for (size_t i = 0; i < candidates.size(); ++i) {
-        float const score = scoreCandidate(i, candidates[i], aliveEnemies, currentTick, cfg);
+        auto const sample = hasExposureSamples ? exposure[i] : SpawnExposure::Unconfirmed;
+        float const score = scoreCandidate(i, candidates[i], aliveEnemies, currentTick, cfg, sample);
         if (i == 0) {
             bestIndex = 0;
             bestScore = score;

@@ -119,6 +119,7 @@ struct WaitingHubVm {
     std::string                  previewTitle;
     UiStylePreference            uiPref          = UiStylePreference::Auto;
     EffectiveUiMode              effectiveMode   = EffectiveUiMode::Chest;
+    GameModeType                 mode            = GameModeType::TeamDeathmatch;
 };
 
 struct TeamSelectVm {

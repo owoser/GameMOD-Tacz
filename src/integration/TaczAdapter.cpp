@@ -2,6 +2,7 @@
 
 #include "armory/ArmoryManager.h"
 #include "armory/TaczNbtCodec.h"
+#include "armory/TaczPackCatalog.h"
 #include "core/Config.h"
 #include "core/Types.h"
 
@@ -19,6 +20,7 @@
 #include "mc/world/level/dimension/Dimension.h"
 #include "mc/world/level/dimension/DimensionType.h"
 
+#include <algorithm>
 #include <string_view>
 
 namespace gamemod_tacz::TaczAdapter {
@@ -87,31 +89,33 @@ std::string resolveWeaponDisplayName(Player const& attacker) {
     return "未知武器";
 }
 
-bool giveBonusMagOnKill(Player& killer, ArmoryManager const& armory) {
-    ItemStack const& held = killer.getSelectedItem();
-    if (held.isNull()) {
-        return false;
-    }
+AmmoReward resolveMagazineReward(Player const& shooter) {
+    auto const meta = TaczNbtCodec::extractGunMeta(shooter.getSelectedItem());
+    if (!meta) return {};
+    std::string error;
+    auto const catalog = TaczPackCatalog::runtime(error);
+    if (!catalog) return {};
+    auto const* gun = catalog->gun(meta->gunId);
+    if (!gun) return {};
+    auto const& mag = meta->attachmentIds[static_cast<std::size_t>(AttachmentSlot::ExtendedMag)];
+    int const rounds = catalog->magazineCapacity(meta->gunId, mag);
+    int const limit = std::min(64, catalog->ammoStackLimit(gun->ammoId));
+    return rounds > 0 && limit > 0 ? AmmoReward{gun->ammoId, rounds, limit} : AmmoReward{};
+}
 
-    auto meta = TaczNbtCodec::extractGunMeta(held);
-    if (!meta || meta->gunId.empty()) {
-        return false;
+void giveBonusMagOnKill(Player& killer, AmmoReward const& reward) {
+    if (reward.ammoId.empty() || reward.rounds <= 0 || reward.stackLimit <= 0) return;
+    auto const& cfg = ConfigManager::getInstance().get().tacz;
+    // Do not drop overflow into the arena or keep iterating once the player's
+    // inventory is full. The codec is bounded to 64 rounds per physical stack.
+    constexpr int kMaxRewardStacks = 36;
+    int remaining = reward.rounds;
+    for (int i = 0; i < kMaxRewardStacks && remaining > 0; ++i) {
+        int const count = std::min({remaining, reward.stackLimit, 64});
+        auto ammo = TaczNbtCodec::createAmmoStack(reward.ammoId, count, cfg);
+        if (ammo.isNull() || !killer.addAndRefresh(ammo)) return;
+        remaining -= count;
     }
-
-    auto weapon = armory.findItemByTaczEntityId(ArmoryCategory::Primary, meta->gunId);
-    if (!weapon) {
-        weapon = armory.findItemByTaczEntityId(ArmoryCategory::Secondary, meta->gunId);
-    }
-    if (!weapon || weapon->defaultAmmoId.empty()) {
-        return false;
-    }
-
-    TaczConfig const& taczCfg = ConfigManager::getInstance().get().tacz;
-    ItemStack         ammo    = TaczNbtCodec::createAmmoStack(weapon->defaultAmmoId, 30, taczCfg);
-    if (ammo.isNull()) {
-        return false;
-    }
-    return killer.addAndRefresh(ammo);
 }
 
 std::vector<ItemStack> readChestContents(Level& level, BlockLocation const& loc, std::string& outError) {

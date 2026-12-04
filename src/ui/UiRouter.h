@@ -5,12 +5,17 @@
 #include "ui/UiTypes.h"
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 
 class Player;
+namespace ll::data {
+class CancellableCallback;
+}
 
 namespace gamemod_tacz {
 
@@ -49,7 +54,7 @@ public:
     bool updateWaitingHubReadySlot(Player& player, bool ready, int readyCount, int totalCount);
 
     void closeAllUi(Player& player);
-    void closeAllUiByName(std::string const& playerName);
+    void closeAllUiByName(std::string const& playerName, std::string const& expectedUuid = {});
     void onPlayerDisconnect(std::string const& playerName, std::string const& uuid);
 
     [[nodiscard]] ChestUiRenderer& chestRenderer() noexcept { return mChestRenderer; }
@@ -59,15 +64,25 @@ private:
     UiRouter();
     ~UiRouter() = default;
 
-    void               ensureWired();
     [[nodiscard]] bool shouldUseChest(Player const& player) const;
+    [[nodiscard]] bool prepareChestNavigation(Player& player);
     void               dispatchToForm(Player& player, std::function<void(Player&)> showFn);
+    bool               scheduleNavigation(Player& player, std::function<void(Player&)> showFn);
+    bool               cancelNavigation(std::string const& playerName, std::string const& expectedUuid);
 
-    mutable std::mutex                       mMutex;
-    std::atomic<bool>                        mWired{false};
-    std::shared_ptr<UiActionCallbacks const> mCallbacks;
-    ChestUiRenderer                          mChestRenderer;
-    FormUiRenderer                           mFormRenderer;
+    struct PendingNavigation {
+        std::string                                   uuid;
+        std::uint64_t                                 generation;
+        std::shared_ptr<ll::data::CancellableCallback> task;
+    };
+
+    mutable std::mutex                                mMutex;
+    std::atomic<bool>                                 mActive{false};
+    std::uint64_t                                     mNavigationGeneration = 0;
+    std::unordered_map<std::string, PendingNavigation> mPendingNavigation;
+    std::shared_ptr<UiActionCallbacks const>           mCallbacks;
+    ChestUiRenderer                                   mChestRenderer;
+    FormUiRenderer                                    mFormRenderer;
 };
 
 } // namespace gamemod_tacz

@@ -1,0 +1,955 @@
+diff --git a/src-server/server/GameModSandbox.h b/src-server/server/GameModSandbox.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..507c3b0e9414e087c14fe286f6ac35dc60793021
+--- /dev/null
++++ b/src-server/server/GameModSandbox.h
+@@ -0,0 +1,60 @@
++// SPDX-License-Identifier: GPL-3.0-only
++#pragma once
++
++#include <atomic>
++
++#include "server/Refit.h"
++#include "nbt/GameModRefitSession.h"
++#include "ll/api/service/Bedrock.h"
++#include "mc/network/NetworkIdentifier.h"
++#include "mc/world/actor/player/Inventory.h"
++#include "mc/world/actor/player/Player.h"
++#include "mc/world/level/Level.h"
++
++namespace tacz::server::blocks {
++[[nodiscard]] bool hasPendingSandboxInventory(Player const& player);
++}
++namespace tacz::server::workbench {
++[[nodiscard]] bool hasPendingSandboxPlacement(Player const& player);
++}
++
++namespace tacz::server::gamemod_sandbox {
++
++// Track cursors that have been moved out of a session but not yet returned.
++// The disconnect hook does not promise server-tick affinity.
++inline std::atomic<unsigned> nativeInventoryDepth{0};
++struct NativeInventoryScope {
++    NativeInventoryScope() noexcept { nativeInventoryDepth.fetch_add(1, std::memory_order_acq_rel); }
++    ~NativeInventoryScope() { nativeInventoryDepth.fetch_sub(1, std::memory_order_acq_rel); }
++    NativeInventoryScope(NativeInventoryScope const&) = delete;
++    NativeInventoryScope& operator=(NativeInventoryScope const&) = delete;
++};
++
++// The surrounding TaCZ mod still owns all handlers. Refuse off-thread packet
++// actions before resolving players or touching any inventory/engine object.
++inline Player* onThreadSender(NetworkIdentifier const& id, SubClientId subId) {
++    if (!refit::onObservedServerThread()) return nullptr;
++    auto level = ll::service::getLevel();
++    if (!level) return nullptr;
++    Player* result = nullptr;
++    level->forEachPlayer([&](Player& player) {
++        if (player.getClientSubId() != subId || !(player.getNetworkIdentifier() == id)) return true;
++        result = &player;
++        return false;
++    });
++    return result;
++}
++
++// Sandbox-owned inventory always retains the issued marker in slot 0 until
++// restore. Also deny marked items presented in either hand; that protects an
++// escaped item from becoming a usable weapon. Vanilla containment is the host's
++// separate responsibility; this helper is not a player membership oracle.
++inline bool locked(Player& player) {
++    if (!refit::onObservedServerThread()) return true;
++    if (nbt::gamemod_refit::read(player.getSelectedItem()).marked
++        || nbt::gamemod_refit::read(player.getOffhandSlot()).marked) return true;
++    auto& inventory = player.getInventory();
++    return inventory.getContainerSize() > 0 && nbt::gamemod_refit::read(inventory.getItem(0)).marked;
++}
++
++} // namespace tacz::server::gamemod_sandbox
+diff --git a/src-server/server/Refit.cpp b/src-server/server/Refit.cpp
+index 835c73cfdd17310c8add805ee171991f088448b0..b1e16dec4c02678275c9239a54d0287991f91106 100644
+--- a/src-server/server/Refit.cpp
++++ b/src-server/server/Refit.cpp
+@@ -1,6 +1,16 @@
+ #include "server/Refit.h"
++#include "server/GameModSandbox.h"
++#if defined(TACZ_SERVER) && __has_include("server/GameModCombatPolicy.h")
++#include "server/GameModCombatPolicy.h"
++#include "mc/world/inventory/network/ContainerScreenContext.h"
++#include "mc/world/inventory/network/ItemStackNetManagerScreenStack.h"
++#include "mc/world/inventory/network/ItemStackNetManagerServer.h"
++#include "mc/world/inventory/transaction/InventoryTransaction.h"
++#define TACZ_HAS_GAMEMOD_COMBAT_POLICY 1
++#endif
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <deque>
+ #include <limits>
+ #include <mutex>
+@@ -79,6 +89,8 @@ struct Policy {
+ std::mutex dispatchMutex;
+ Policy policy;
+ std::thread::id serverThread;
++thread_local uint64_t threadGeneration = 0;
++std::atomic<uint64_t> observedGeneration{0};
+ thread_local bool dispatching = false;
+ ll::event::ListenerPtr joinListener, disconnectListener, tickListener;
+ 
+@@ -90,7 +102,7 @@ Player* senderOf(NetworkIdentifier const& netId, SubClientId subId, int64_t expe
+     Player* result = nullptr;
+     // Called only on the observed server tick. Avoid server network internals.
+     level->forEachPlayer([&](Player& player) {
+-        if (player.getClientSubId() != subId || !(player.getNetworkIdentifier() == netId)
++        if (player.isSimulatedPlayer() || player.getClientSubId() != subId || !(player.getNetworkIdentifier() == netId)
+             || player.getOrCreateUniqueID().rawID != expectedActor) return true;
+         result = &player;
+         return false;
+@@ -136,7 +148,55 @@ struct Verdict {
+     std::string reason;
+ };
+ 
+-Verdict execute(Player& player, gun::refit::Request const& request) {
++#ifdef TACZ_HAS_GAMEMOD_COMBAT_POLICY
++// Typed SDK fields, not raw offsets. Establish the ServerPlayer and the
++// manager's server-side flag before viewing the server-only queue.
++bool hasForeignInventoryState(Player& player) {
++    if (gamemod_sandbox::nativeInventoryDepth.load(std::memory_order_acquire) != 0 || player.mContainerManager
++        || !player.mPlayerUIContainer->getItem(static_cast<int>(PlayerUISlot::CursorSelected)).isNull()
++        || blocks::hasPendingSandboxInventory(player) || workbench::hasPendingSandboxPlacement(player)) return true;
++    auto* serverPlayer = ServerPlayer::tryGetFromEntity(player.getEntityContext(), false);
++    auto const* manager = player.mItemStackNetManager.get();
++    if (serverPlayer != &player || !manager || manager->mIsClientSide || manager->mCursorItemDragActive) return true;
++    // A vanilla inventory screen can be open even with no ContainerManagerModel.
++    if (manager->mScreenStack && !manager->mScreenStack->mStack->empty()) {
++        auto const type = manager->getScreenContext().mScreenContainerType;
++        if (type != SharedTypes::Legacy::ContainerType::None && type != SharedTypes::Legacy::ContainerType::Hud)
++            return true;
++    }
++    // Text-filtered stack requests and native close callbacks may resume later.
++    auto const* serverManager = static_cast<ItemStackNetManagerServer const*>(manager);
++    auto const& transaction = player.mTransactionManager->mCurrentTransaction;
++    return !serverManager->mRequestsQueue->empty() || !serverPlayer->mCloseContainerToken->isEmpty()
++        || (transaction && !transaction->mActions->empty());
++}
++
++// dispatchMutex is held, and no Player pointer is retained beyond this call.
++// For an exported query, establish identity by comparing the borrowed pointer
++// with the live level roster before dereferencing any supplied address.
++bool managedReady(Player& player, Policy const& expected, uint64_t peerEpoch = 0) {
++    if (!onObservedServerThread() || !expected.owner || !expected.generation || !expected.decide
++        || policy.owner != expected.owner || policy.generation != expected.generation || policy.decide != expected.decide
++        || player.isClientSide() || player.isSimulatedPlayer() || !player.isAlive() || player.isDead()
++        || player.isSpectator() || !net::RefitResultPacket::canSendTo(player)
++        || hasForeignInventoryState(player)) return false;
++    auto const& id = player.getNetworkIdentifier();
++    auto const sub = player.getClientSubId();
++    auto const actor = player.getOrCreateUniqueID().rawID;
++    if (senderOf(id, sub, actor) != &player) return false;
++    {
++        std::lock_guard lock(ingressMutex);
++        auto const peer = peerFor(id, sub);
++        if (!active || serverThread != std::this_thread::get_id() || peer == peers.end() || peer->actor != actor
++            || (peerEpoch && peer->epoch != peerEpoch)) return false;
++    }
++    // Combat has its own owner identity; the host must verify its own lease.
++    return game_mod_combat::hasOwner()
++        && gamemod_sandbox::nativeInventoryDepth.load(std::memory_order_acquire) == 0;
++}
++#endif
++
++Verdict execute(Player& player, gun::refit::Request const& request, [[maybe_unused]] uint64_t peerEpoch) {
+     if (!player.isAlive() || player.isDead() || player.isSpectator()) return {Status::Refused, "player cannot refit"};
+     auto const& selected = player.getSelectedItem();
+     auto item = nbt::readGun(selected);
+@@ -144,16 +204,24 @@ Verdict execute(Player& player, gun::refit::Request const& request) {
+         return {Status::Stale, "held gun differs from the request"};
+ 
+     auto const session = nbt::gamemod_refit::read(selected);
++    auto const lease = policy;
++    nbt::RefitCommitCheck canCommit;
+     if (session.marked) {
+         if (request.gunSlot != 0 || session.token.empty() || session.token != request.session
+             || (request.kind != Kind::Install && request.kind != Kind::Unload)) {
+             return {Status::Refused, "managed refit session does not match"};
+         }
+-    } else if (!request.session.empty()) {
++#if defined(TACZ_HAS_GAMEMOD_COMBAT_POLICY)
++        if (!managedReady(player, lease, peerEpoch)) return {Status::Refused, "native refit is not ready"};
++        canCommit = [&] { return managedReady(player, lease, peerEpoch); };
++#else
++        return {Status::Refused, "sandbox containment provider not installed"};
++#endif
++    } else if (!request.session.empty() || gamemod_sandbox::locked(player)) {
+         return {Status::Refused, "ordinary gun cannot use a managed refit session"};
+     }
+     uint32_t decision = TACZ_REFIT_DELEGATE_ORDINARY;
+-    if (policy.decide) {
++    if (lease.decide) {
+         TaczRefitRequestV1 input{};
+         input.size = sizeof(input);
+         input.kind = static_cast<uint32_t>(request.kind);
+@@ -162,7 +230,7 @@ Verdict execute(Player& player, gun::refit::Request const& request) {
+         input.gunSlot = request.gunSlot;
+         input.argument = request.arg;
+         std::copy(request.session.begin(), request.session.end(), input.session);
+-        decision = policy.decide(policy.owner, policy.generation, &input);
++        decision = lease.decide(lease.owner, lease.generation, &input);
+     }
+     if (decision != (session.marked ? TACZ_REFIT_ALLOW_MANAGED_PHYSICAL : TACZ_REFIT_DELEGATE_ORDINARY))
+         return {Status::Refused, "refit denied by server policy"};
+@@ -170,8 +238,8 @@ Verdict execute(Player& player, gun::refit::Request const& request) {
+     nbt::RefitOutcome outcome;
+     auto type = [&] { return std::string(gun::refit::typeOf(request.arg).value_or(std::string_view{})); };
+     switch (request.kind) {
+-    case Kind::Install: outcome = nbt::attachInventoryItemDetailed(player, request.arg, request.session); break;
+-    case Kind::Unload: outcome = nbt::detachInventoryItemDetailed(player, type(), request.session); break;
++    case Kind::Install: outcome = nbt::attachInventoryItemDetailed(player, request.arg, request.session, canCommit); break;
++    case Kind::Unload: outcome = nbt::detachInventoryItemDetailed(player, type(), request.session, canCommit); break;
+     case Kind::SetVariant: outcome = nbt::setVariantDetailed(player, type(), request.id); break;
+     case Kind::SetAdapter: outcome = nbt::setAdapterDetailed(player, type(), request.id); break;
+     case Kind::SetLaserColor: outcome = nbt::setLaserColorDetailed(player, type(), request.value); break;
+@@ -186,7 +254,7 @@ void process(Work const& work, int64_t actor) {
+     if (!player || !net::RefitResultPacket::canSendTo(*player)) return;
+     if (work.request) {
+         auto const& request = *work.request;
+-        auto verdict = execute(*player, request);
++        auto verdict = execute(*player, request, work.epoch);
+         if (verdict.status == Status::Success)
+             logger().info("[refit] {} {} success gun={}", player->getRealName(), kindName(request.kind), request.gunId);
+         else
+@@ -207,8 +275,13 @@ void tick(uint64_t epoch) {
+         {
+             std::lock_guard lock(ingressMutex);
+             if (epoch != providerEpoch || !active) return;
+-            if (serverThread == std::thread::id{}) serverThread = std::this_thread::get_id();
++            if (serverThread == std::thread::id{}) {
++                serverThread = std::this_thread::get_id();
++                threadGeneration = epoch;
++                observedGeneration.store(epoch, std::memory_order_release);
++            }
+             if (serverThread != std::this_thread::get_id()) {
++                observedGeneration.store(0, std::memory_order_release);
+                 active = false;
+                 queue.clear();
+                 return;
+@@ -280,10 +353,38 @@ uint32_t TACZ_REFIT_CALL clearPolicy(void* owner, uint64_t generation) noexcept
+ 
+ constexpr TaczRefitPolicyV1 api{sizeof(TaczRefitPolicyV1), TACZ_REFIT_POLICY_ABI, TACZ_REFIT_PROTOCOL, 0,
+     &installPolicy, &clearPolicy};
++
++#ifdef TACZ_HAS_GAMEMOD_COMBAT_POLICY
++uint32_t readyForHost(void const* owner, uint64_t generation, void const* borrowedPlayer) noexcept {
++    if (!owner || !generation || !borrowedPlayer || dispatching || !onObservedServerThread()) return 0;
++    try {
++        std::lock_guard dispatchLock(dispatchMutex);
++        struct QueryScope {
++            QueryScope() noexcept { dispatching = true; }
++            ~QueryScope() { dispatching = false; }
++        } scope;
++        auto const lease = policy;
++        if (lease.owner != owner || lease.generation != generation || !lease.decide) return 0;
++        auto level = ll::service::getLevel();
++        if (!level) return 0;
++        Player* current = nullptr;
++        level->forEachPlayer([&](Player& player) {
++            if (static_cast<void const*>(&player) != borrowedPlayer) return true;
++            current = &player;
++            return false;
++        });
++        return current && managedReady(*current, lease) ? 1u : 0u;
++    } catch (...) { return 0; }
++}
++#endif
+ #endif
+ 
+ } // namespace
+ 
++bool onObservedServerThread() noexcept {
++    return threadGeneration != 0 && observedGeneration.load(std::memory_order_acquire) == threadGeneration;
++}
++
+ void enable() {
+     uint64_t epoch;
+     {
+@@ -344,6 +445,7 @@ void disable() {
+         // new owner is accepted while that acknowledgement is outstanding.
+         policy.decide = nullptr;
+         serverThread = {};
++        observedGeneration.store(0, std::memory_order_release);
+         queue.clear();
+         peers.clear();
+     }
+@@ -360,4 +462,11 @@ void disable() {
+ extern "C" __declspec(dllexport) TaczRefitPolicyV1 const* TACZ_REFIT_CALL gamemod_tacz_refit_policy_v1() noexcept {
+     return &tacz::server::refit::api;
+ }
++#ifdef TACZ_HAS_GAMEMOD_COMBAT_POLICY
++extern "C" __declspec(dllexport) uint32_t TACZ_REFIT_CALL gamemod_tacz_refit_ready_v1(
++    void const* owner, uint64_t generation, void const* player
++) noexcept {
++    return tacz::server::refit::readyForHost(owner, generation, player);
++}
++#endif
+ #endif
+diff --git a/src-server/server/Refit.h b/src-server/server/Refit.h
+index 4a4aeb1df60e0dfea303812a3cbced24acc70b92..702580e6362e36ad8df251ba4d9d0dd7b82d2953 100644
+--- a/src-server/server/Refit.h
++++ b/src-server/server/Refit.h
+@@ -8,5 +8,7 @@ namespace tacz::server::refit {
+ 
+ void enable();
+ void disable();
++// True only on the current tick thread while the provider is active.
++[[nodiscard]] bool onObservedServerThread() noexcept;
+ 
+ } // namespace tacz::server::refit
+diff --git a/src-server/server/Shooter.cpp b/src-server/server/Shooter.cpp
+index 0ccc452dfb929fdf2ae2b5ae9d410ecd175464ec..f509bbc656ae4ff222435b9e5c5d1d0443612e8f 100644
+--- a/src-server/server/Shooter.cpp
++++ b/src-server/server/Shooter.cpp
+@@ -27,6 +27,7 @@
+ #include <vector>
+ 
+ #include "ll/api/event/EventBus.h"
++#include "server/GameModSandbox.h"
+ #include "ll/api/event/ListenerBase.h"
+ #include "ll/api/event/player/PlayerDisconnectEvent.h"
+ #include "ll/api/event/player/PlayerDieEvent.h"
+@@ -217,8 +218,7 @@ int64_t       keyOf(Player const& player) { return player.getOrCreateUniqueID().
+ ShooterState& stateOf(Player const& player) { return states[keyOf(player)]; }
+ 
+ Player* senderOf(NetworkIdentifier const& netId, SubClientId subId) {
+-    auto handler = ll::service::getServerNetworkHandler();
+-    return handler ? handler->_getServerPlayer(netId, subId) : nullptr;
++    return gamemod_sandbox::onThreadSender(netId, subId);
+ }
+ 
+ pack::GunEntry const* gunEntry(pack::ResourceId const& id) { return TaczMod::getInstance().gunPacks().gun(id); }
+@@ -575,6 +575,7 @@ void meleeTrace(Player& player,gun::melee::State& state,char const* event,char c
+         event,reason,state.requestSequence,state.actionSequence,recoilPushTick,keyOf(player),state.scope.gunId,state.prep.remaining);
+ }
+ void handleMelee(Player& player,gun::melee::Request const& request) {
++    if (gamemod_sandbox::locked(player)) return;
+     using namespace gun::melee;
+     auto const ownerKey=keyOf(player);
+     std::unique_lock lock(mutex);
+@@ -684,6 +685,7 @@ uint64_t effectiveAmmo(nbt::GunItemState const& item, pack::GunData const& data)
+ }
+ 
+ void handleUnload(Player& player, gun::unload::Request const& request) {
++    if (gamemod_sandbox::locked(player)) return;
+     using namespace gun::unload;
+     std::lock_guard lock(mutex); // same serial boundary as all existing gun actions
+     auto& s = stateOf(player);
+@@ -817,7 +819,7 @@ void applyRecoilPush(
+ bool fireRound(int64_t key, std::shared_ptr<HeldContext> const& context,
+     pack::GunData const& data, std::optional<pack::FireMode> mode, gun::RoundInaccuracy const& inaccuracy, bool consume) {
+     auto p = taskPlayer(key);
+-    if (!p || !p->isAlive() || p->isDead() || !sameHold(key, *context)) return false;
++    if (!p || !p->isAlive() || p->isDead() || gamemod_sandbox::locked(*p) || !sameHold(key, *context)) return false;
+     auto& player = *p;
+     auto item = nbt::readGun(player.getSelectedItem());
+     if (!item || !gunEntry(item->gunId)) return false;
+@@ -868,8 +870,9 @@ bool fireRound(int64_t key, std::shared_ptr<HeldContext> const& context,
+             spread.offsets.push_back(result.status == gun::SpreadStatus::Override ? std::optional{result.offset} : std::nullopt);
+         }
+         api.commitView();
+-        if (!player.isAlive() || player.isDead() || !sameHold(key, *context)) return false;
++        if (!player.isAlive() || player.isDead() || gamemod_sandbox::locked(player) || !sameHold(key, *context)) return false;
+     }
++    if (gamemod_sandbox::locked(player)) return false;
+     bullet::fire(player, item->gunId, data, mode, inaccuracy, round, data.script ? &spread : nullptr);
+     if (!spread.failed) {
+         auto const& packs = TaczMod::getInstance().gunPacks();
+@@ -981,6 +984,7 @@ bool fireRound(int64_t key, std::shared_ptr<HeldContext> const& context,
+ 
+ // LivingEntityShoot.shoot. Returns a reason when the trigger pull is refused.
+ char const* handleShoot(Player& player, int64_t timestamp, int64_t chargeSequence) {
++    if (gamemod_sandbox::locked(player)) return "managed refit inventory is locked";
+     auto item = nbt::readGun(player.getSelectedItem());
+     if (!item) return "NOT_GUN";
+     auto const* entry = gunEntry(item->gunId);
+@@ -1064,6 +1068,7 @@ bool canReload(Player& player, nbt::GunItemState const& item, pack::GunEntry con
+ 
+ // LivingEntityReload.reload. Returns a reason when the request is refused.
+ char const* handleReload(Player& player) {
++    if (gamemod_sandbox::locked(player)) return "managed refit inventory is locked";
+     auto item = nbt::readGun(player.getSelectedItem());
+     if (!item) return "NOT_GUN";
+     auto const* entry = gunEntry(item->gunId);
+@@ -1132,6 +1137,7 @@ void stopReload(Player& player, ShooterState& s, char const* why) {
+ // interrupting means (shell-by-shell guns stop after the current shell); TACZ's default does
+ // nothing, so a magazine reload keeps running.
+ void handleCancelReload(Player& player) {
++    if (gamemod_sandbox::locked(player)) return;
+     auto item = nbt::readGun(player.getSelectedItem());
+     if (!item) return;
+     auto const* entry = gunEntry(item->gunId);
+@@ -1189,6 +1195,7 @@ void commitBoltAmmo(Player& player, nbt::GunItemState& item, lua::ScriptApi cons
+ 
+ // LivingEntityBolt.java:27-78. Empty request; all state comes from server item/data.
+ char const* handleBolt(Player& player) {
++    if (gamemod_sandbox::locked(player)) return "managed refit inventory is locked";
+     auto item = nbt::readGun(player.getSelectedItem());
+     if (!item) return "NOT_GUN";
+     auto entry = gunEntry(item->gunId);
+@@ -1462,6 +1469,26 @@ void tick(Level& level) {
+             continue;
+         }
+         auto& player = *static_cast<Player*>(actor);
++        if (gamemod_sandbox::locked(player)) {
++            if (logic) {
++                logic->cancelShots(id);
++                logic->clearTasks(id);
++                logic->clearScriptData(id);
++            }
++            s.reloadState = {};
++            s.isBolting = false;
++            s.boltTimestamp = -1;
++            s.isAiming = false;
++            s.aimingProgress = 0.f;
++            s.shootSprintIntent = {};
++            s.melee = {};
++            s.charge.clear();
++            s.chargeActive = false;
++            applyMovement(player, {});
++            applyWeight(player, {});
++            sprintPolicy(player, false);
++            continue;
++        }
+         tickAim(player, s);
+         tickSprint(player, s); // after ADS/reload/held-trigger have corrected native sprint state
+         bool const pumpTasks = player.isAlive() && !player.isDead();
+@@ -1501,7 +1528,7 @@ void tick(Level& level) {
+             std::lock_guard guard(mutex);
+             auto* player=taskPlayer(strike.attacker);
+             auto it=states.find(strike.attacker);
+-            return gun::melee::enabled.load() && player && player->isAlive() && !player->isDead() && !player->isSpectator()
++            return gun::melee::enabled.load() && player && !gamemod_sandbox::locked(*player) && player->isAlive() && !player->isDead() && !player->isSpectator()
+                 && it!=states.end() && it->second.melee.action && it->second.melee.actionSequence==strike.sequence
+                 && it->second.melee.scope==strike.scope
+                 && meleeScope(*player,it->second)==strike.scope
+@@ -1514,7 +1541,7 @@ class AimHandler final : public ll::network::PacketHandlerBase<AimHandler, net::
+ public:
+     void handlePacket(NetworkIdentifier const& netId, NetEventCallback&, ll::network::PacketSide, net::AimPacket const& packet) const {
+         auto* player = senderOf(netId, packet.mSenderSubId);
+-        if (!player) return;
++        if (!player || gamemod_sandbox::locked(*player)) return;
+         std::lock_guard lock(mutex);
+         auto& s = stateOf(*player);
+         observeSelection(*player, s);
+@@ -1533,7 +1560,7 @@ class ShootSprintHandler final : public ll::network::PacketHandlerBase<ShootSpri
+ public:
+     void handlePacket(NetworkIdentifier const& netId, NetEventCallback&, ll::network::PacketSide, net::ShootSprintPacket const& packet) const {
+         auto* player = senderOf(netId, packet.mSenderSubId);
+-        if (!player) return;
++        if (!player || gamemod_sandbox::locked(*player)) return;
+         std::lock_guard lock(mutex);
+         auto& s = stateOf(*player);
+         observeSelection(*player, s); // authoritative actor/life/dimension/selected gun eligibility
+@@ -1547,7 +1574,7 @@ class ChargeInputHandler final : public ll::network::PacketHandlerBase<ChargeInp
+ public:
+     void handlePacket(NetworkIdentifier const& netId, NetEventCallback&, ll::network::PacketSide, net::ChargeInputPacket const& packet) const {
+         auto player = senderOf(netId, packet.mSenderSubId);
+-        if (!player) return;
++        if (!player || gamemod_sandbox::locked(*player)) return;
+         std::lock_guard lock(mutex);
+         auto& s = stateOf(*player);
+         observeSelection(*player, s);
+@@ -1572,7 +1599,7 @@ class ShootHandler final : public ll::network::PacketHandlerBase<ShootHandler, n
+ public:
+     void handlePacket(NetworkIdentifier const& netId, NetEventCallback&, ll::network::PacketSide, net::ShootPacket const& packet) const {
+         auto* player = senderOf(netId, packet.mSenderSubId);
+-        if (!player) return;
++        if (!player || gamemod_sandbox::locked(*player)) return;
+         if (char const* refused = handleShoot(*player, packet.timestamp, packet.chargeSequence)) {
+             // A refused predicted shot must receive a fresh grant on the next
+             // eligible tick (network clock resync / sprint recovery included).
+@@ -1587,7 +1614,7 @@ class DrawHandler final : public ll::network::PacketHandlerBase<DrawHandler, net
+ public:
+     void handlePacket(NetworkIdentifier const& netId, NetEventCallback&, ll::network::PacketSide, net::DrawPacket const& packet) const {
+         auto player = senderOf(netId, packet.mSenderSubId);
+-        if (!player) return;
++        if (!player || gamemod_sandbox::locked(*player)) return;
+         std::lock_guard lock(mutex);
+         observeSelection(*player, stateOf(*player));
+     }
+@@ -1597,7 +1624,7 @@ class FireSelectHandler final : public ll::network::PacketHandlerBase<FireSelect
+ public:
+     void handlePacket(NetworkIdentifier const& netId, NetEventCallback&, ll::network::PacketSide, net::FireSelectPacket const& packet) const {
+         auto* player = senderOf(netId, packet.mSenderSubId);
+-        if (!player) return;
++        if (!player || gamemod_sandbox::locked(*player)) return;
+         auto item = nbt::readGun(player->getSelectedItem());
+         if (!item) return;
+         auto const* entry = gunEntry(item->gunId);
+@@ -1659,7 +1686,7 @@ class ZoomHandler final : public ll::network::PacketHandlerBase<ZoomHandler, net
+ public:
+     void handlePacket(NetworkIdentifier const& netId, NetEventCallback&, ll::network::PacketSide, net::ZoomPacket const& packet) const {
+         auto* player = senderOf(netId, packet.mSenderSubId);
+-        if (!player || !player->isAlive() || player->isDead() || player->isSpectator()) return;
++        if (!player || gamemod_sandbox::locked(*player) || !player->isAlive() || player->isDead() || player->isSpectator()) return;
+         int zoomNumber = 0;
+         if (nbt::cycleSelectedScopeZoom(*player, zoomNumber)) {
+             logger().info("[zoom] {} cycled scope ZoomNumber={}", player->getRealName(), zoomNumber);
+@@ -1806,7 +1833,7 @@ void enable() {
+                 auto        gun   = nbt::readGun(stack);
+                 auto const* entry = gun ? gunEntry(gun->gunId) : nullptr;
+                 if (!gun || !entry) continue;
+-                if (tryRespawnReload(*gun, entry->data)) {
++                if (!gamemod_sandbox::locked(player) && tryRespawnReload(*gun, entry->data)) {
+                     nbt::writeInventoryGun(player, slot, *gun, "respawn-auto-reload");
+                 }
+             }
+@@ -1814,7 +1841,7 @@ void enable() {
+             if (!offhand.isNull()) {
+                 auto gun   = nbt::readGun(offhand);
+                 auto entry = gun ? gunEntry(gun->gunId) : nullptr;
+-                if (gun && entry && tryRespawnReload(*gun, entry->data)) {
++                if (gun && entry && !gamemod_sandbox::locked(player) && tryRespawnReload(*gun, entry->data)) {
+                     nbt::writeOffhandGun(player, *gun, "respawn-auto-reload-offhand");
+                 }
+             }
+diff --git a/src-server/server/TaczBlocks.cpp b/src-server/server/TaczBlocks.cpp
+index 0871b9ac5426eb123a19a276a2c3e230432190eb..25f582275649571b324ab4fb342722120b6b21b2 100644
+--- a/src-server/server/TaczBlocks.cpp
++++ b/src-server/server/TaczBlocks.cpp
+@@ -24,6 +24,7 @@
+ #include <fmt/format.h>
+ 
+ #include "ll/api/event/EventBus.h"
++#include "server/GameModSandbox.h"
+ #include "ll/api/event/ListenerBase.h"
+ #include "ll/api/event/entity/ActorHurtEvent.h"
+ #include "ll/api/event/player/PlayerAttackEvent.h"
+@@ -328,8 +329,7 @@ bool isServerSidePlayer(Player& player) {
+ }
+ 
+ Player* senderOf(NetworkIdentifier const& netId, SubClientId subId) {
+-    auto handler = ll::service::getServerNetworkHandler();
+-    return handler ? handler->_getServerPlayer(netId, subId) : nullptr;
++    return gamemod_sandbox::onThreadSender(netId, subId);
+ }
+ 
+ bool isWithinHeightAndLoaded(BlockSource const& region, BlockPos const& pos) {
+@@ -1014,7 +1014,8 @@ void handleServerPegboardUse(
+     std::optional<int> slot,
+     HandSlot           handSlot
+ ) {
+-    if (!isServerSidePlayer(player)) return;
++    gamemod_sandbox::NativeInventoryScope transition;
++    if (!isServerSidePlayer(player) || gamemod_sandbox::locked(player)) return;
+     if (block::workbench::isShiftInputHeld(player) || !player.isAlive() || player.isDead() || player.isSpectator()) return;
+     std::string const blockName = block.getTypeName();
+     if (!mb::isPegboardBlockName(blockName)) return;
+@@ -1056,7 +1057,7 @@ bool handleServerPegboardDestroy(
+     int             slot,
+     bool            shiftHeldOverride
+ ) {
+-    if (!isServerSidePlayer(player)) return false;
++    if (!isServerSidePlayer(player) || gamemod_sandbox::locked(player)) return false;
+     if (!player.isAlive() || player.isDead() || player.isSpectator()) return false;
+     if (!mb::isPegboardBlockName(block.getTypeName())) return false;
+     auto const st = readPegboardState(block);
+@@ -1216,7 +1217,8 @@ void handleServerDisplayCaseUse(
+     std::optional<int> slot,
+     HandSlot           handSlot
+ ) {
+-    if (!isServerSidePlayer(player)) return;
++    gamemod_sandbox::NativeInventoryScope transition;
++    if (!isServerSidePlayer(player) || gamemod_sandbox::locked(player)) return;
+     if (!player.isAlive() || player.isDead() || player.isSpectator()) return;
+     if (!mb::isDisplayCaseBlockName(block.getTypeName())) return;
+ 
+@@ -1263,7 +1265,7 @@ bool handleServerDisplayCaseDestroy(
+     int             slot,
+     bool            shiftHeldOverride
+ ) {
+-    if (!isServerSidePlayer(player)) return false;
++    if (!isServerSidePlayer(player) || gamemod_sandbox::locked(player)) return false;
+     if (!player.isAlive() || player.isDead() || player.isSpectator()) return false;
+     if (!mb::isDisplayCaseBlockName(block.getTypeName())) return false;
+     auto const st = readDisplayCaseState(block);
+@@ -1471,6 +1473,7 @@ net::AmmoStorageCursorWire cursorToWire(ItemStack const& cursor) {
+ }
+ 
+ void returnSessionCursorToPlayer(Player& player, ItemStack& cursor) {
++    gamemod_sandbox::NativeInventoryScope transition;
+     if (cursor.isNull() || cursor.mCount <= 0) {
+         cursor.setNull(std::nullopt);
+         return;
+@@ -1517,6 +1520,7 @@ void broadcastAmmoStorageContents(
+ }
+ 
+ void closeSessionsAtBlock(Level& level, int dimId, BlockPos const& pos) {
++    gamemod_sandbox::NativeInventoryScope transition;
+     struct ClosingSession {
+         int64_t   uid = 0;
+         bool      wasNative = false;
+@@ -1798,6 +1802,7 @@ void updateAmmoBoxHandSlot(Player& player, HandSlot handSlot, ItemStack const& u
+ }
+ 
+ void openAmmoStorageScreen(Player& player, BlockSource const& region, BlockPos const& pos, std::string_view blockName) {
++    gamemod_sandbox::NativeInventoryScope transition;
+     auto const  state     = readAmmoStorageState(region, pos, blockName);
+     int32_t     cid       = 0;
+     ContainerID nativeCid = ContainerID::None;
+@@ -1867,6 +1872,8 @@ void openAmmoStorageScreen(Player& player, BlockSource const& region, BlockPos c
+ }
+ 
+ void handleServerAmmoStorageUse(Player& player, BlockPos const& pos, Block const& block, HandSlot handSlot) {
++    gamemod_sandbox::NativeInventoryScope transition;
++    if (gamemod_sandbox::locked(player)) return;
+     if (!isServerSidePlayer(player)) return;
+     if (!player.isAlive() || player.isDead() || player.isSpectator()) return;
+     std::string const blockName = block.getTypeName();
+@@ -2000,6 +2007,8 @@ std::optional<int> handleServerAmmoStorageComparator(BlockSource& region, BlockP
+ }
+ 
+ void handleAmmoStorageClick(Player& player, net::AmmoStorageClickPacket const& packet) {
++    gamemod_sandbox::NativeInventoryScope transition;
++    if (gamemod_sandbox::locked(player)) return;
+     if (!isServerSidePlayer(player) || !player.isAlive() || player.isDead() || player.isSpectator()) return;
+ 
+     int64_t const      uid = player.getOrCreateUniqueID().rawID;
+@@ -2536,6 +2545,8 @@ void handleAmmoStorageClick(Player& player, net::AmmoStorageClickPacket const& p
+ }
+ 
+ void handleAmmoStorageClose(Player& player, net::AmmoStorageClosePacket const& packet) {
++    gamemod_sandbox::NativeInventoryScope transition;
++    if (gamemod_sandbox::locked(player)) return;
+     if (!isServerSidePlayer(player)) return;
+     if (packet.containerId == -2) {
+         logger().info("[ammo-storage] fallback (-2) received from player {}", player.getRealName());
+@@ -2583,6 +2594,8 @@ void handleAmmoStorageClose(Player& player, net::AmmoStorageClosePacket const& p
+ }
+ 
+ void handleAmmoBoxSlotAction(Player& player, net::AmmoBoxSlotActionPacket const& packet) {
++    gamemod_sandbox::NativeInventoryScope transition;
++    if (gamemod_sandbox::locked(player)) return;
+     if (!isServerSidePlayer(player) || !player.isAlive() || player.isDead() || player.isSpectator()) return;
+ 
+     ItemStack cursor(player.mPlayerUIContainer->getItem(static_cast<int>(PlayerUISlot::CursorSelected)));
+@@ -2716,6 +2729,8 @@ void handleAmmoBoxSlotAction(Player& player, net::AmmoBoxSlotActionPacket const&
+ }
+ 
+ void handleAmmoStorageInteract(Player& player, net::AmmoStorageInteractPacket const& packet) {
++    gamemod_sandbox::NativeInventoryScope transition;
++    if (gamemod_sandbox::locked(player)) return;
+     if (!isServerSidePlayer(player) || !player.isAlive() || player.isDead() || player.isSpectator()) return;
+ 
+     BlockPos const pos{packet.x, packet.y, packet.z};
+@@ -2871,7 +2886,7 @@ public:
+         net::DisplaySlotRemovePacket const& packet
+     ) const {
+         auto* player = senderOf(id, packet.mSenderSubId);
+-        if (!player || !isServerSidePlayer(*player)) return;
++        if (!player || !isServerSidePlayer(*player) || gamemod_sandbox::locked(*player)) return;
+         if (!player->isAlive() || player->isDead() || player->isSpectator()) return;
+         if (nbt::readGun(player->getSelectedItem())) return;
+ 
+@@ -2924,6 +2939,8 @@ void setTargetPairState(
+ }
+ 
+ void handleServerStatueUse(Player& player, BlockPos const& pos, Block const& block, HandSlot handSlot) {
++    gamemod_sandbox::NativeInventoryScope transition;
++    if (gamemod_sandbox::locked(player)) return;
+     if (!isServerSidePlayer(player)) return;
+     if (block::workbench::isShiftInputHeld(player) || !player.isAlive() || player.isDead() || player.isSpectator()) return;
+     if (!mb::isStatueBlockName(block.getTypeName())) return;
+@@ -2973,6 +2990,16 @@ void handleServerStatueUse(Player& player, BlockPos const& pos, Block const& blo
+ 
+ } // namespace
+ 
++bool hasPendingSandboxInventory(Player const& player) {
++    auto const uid = player.getOrCreateUniqueID().rawID;
++    std::unique_lock lock(mutex, std::try_to_lock);
++    // A custom session can own an ItemStack cursor even without a vanilla
++    // container; on close, invalidation or disconnect it returns that item.
++    // Placement handoffs can outlive the originating interaction.
++    return !lock.owns_lock() || ammoStorageSessions.contains(uid) || pendingAmmoStoragePlaces.contains(uid)
++        || pendingPegboardPlaces.contains(uid);
++}
++
+ bool shouldSuppressUseItem(Player const& player) {
+     if (player.isClientSide() || !ll::service::getLevel()) return false;
+     auto const uid = const_cast<Player&>(player).getOrCreateUniqueID().rawID;
+@@ -3162,6 +3189,7 @@ void tick(Level& level) {
+         }
+     }
+     for (auto const& sc : activeSessions) {
++        gamemod_sandbox::NativeInventoryScope transition;
+         auto* actor = level.fetchEntity(ActorUniqueID{sc.uid}, false);
+         auto* player = (actor && actor->isPlayer()) ? static_cast<Player*>(actor) : nullptr;
+         bool  valid  = player && player->isAlive() && !player->isDead() && !player->isSpectator()
+@@ -3680,6 +3708,7 @@ void enable() {
+     listeners[0] = bus.emplaceListener<ll::event::PlayerPlacingBlockEvent>([](ll::event::PlayerPlacingBlockEvent& event) {
+         auto& player = event.self();
+         if (!isServerSidePlayer(player)) return;
++        if (event.isCancelled()) return;
+         auto const& held = player.getSelectedItem();
+         if (held.isNull()) return;
+         std::string const heldName = held.getTypeName();
+@@ -3941,6 +3970,7 @@ void enable() {
+     listeners[2] = bus.emplaceListener<ll::event::PlayerDestroyBlockEvent>([](ll::event::PlayerDestroyBlockEvent& event) {
+         auto& player = event.self();
+         if (!isServerSidePlayer(player)) return;
++        if (event.isCancelled()) return;
+         if (nbt::readGun(player.getSelectedItem())) {
+             event.cancel();
+             return;
+@@ -4068,6 +4098,7 @@ void enable() {
+     });
+ 
+     listeners[3] = bus.emplaceListener<ll::event::PlayerDisconnectEvent>([](ll::event::PlayerDisconnectEvent& event) {
++        gamemod_sandbox::NativeInventoryScope transition;
+         ItemStack leftoverCursor;
+         {
+             std::lock_guard lock(mutex);
+@@ -4100,7 +4131,7 @@ void enable() {
+ 
+     listeners[5] = bus.emplaceListener<ll::event::PlayerInteractBlockEvent>([](ll::event::PlayerInteractBlockEvent& event) {
+         auto& player = event.self();
+-        if (!isServerSidePlayer(player)) return;
++        if (!isServerSidePlayer(player) || gamemod_sandbox::locked(player)) return;
+         auto& region = player.getDimensionBlockSource();
+         if (!isWithinHeightAndLoaded(region, event.blockPos())) return;
+         auto const&       block     = event.block() ? *event.block() : region.getBlock(event.blockPos());
+@@ -4357,9 +4388,10 @@ void enable() {
+         auto& player = event.self();
+         if (!isServerSidePlayer(player)) return;
+         auto& target = event.target();
+-        if (target.getTypeName() != "tacz:target_minecart" || target.mRemoved) return;
++        if (event.isCancelled() || target.getTypeName() != "tacz:target_minecart" || target.mRemoved) return;
+ 
+         event.cancel();
++        if (gamemod_sandbox::locked(player)) return;
+         auto&         level = target.getLevel();
+         int64_t const uid   = target.getOrCreateUniqueID().rawID;
+ 
+diff --git a/src-server/server/Workbench.cpp b/src-server/server/Workbench.cpp
+index 476f14871742dfb88d39e2f65814ee879a73e0b4..ee3b8ab4020822706b4ad159aa9d17a26f72c808 100644
+--- a/src-server/server/Workbench.cpp
++++ b/src-server/server/Workbench.cpp
+@@ -17,6 +17,7 @@
+ #include <vector>
+ 
+ #include "ll/api/event/EventBus.h"
++#include "server/GameModSandbox.h"
+ #include "ll/api/event/ListenerBase.h"
+ #include "ll/api/event/player/PlayerDestroyBlockEvent.h"
+ #include "ll/api/event/player/PlayerDisconnectEvent.h"
+@@ -181,8 +182,7 @@ bool isServerSidePlayer(Player& player) {
+ }
+ 
+ Player* senderOf(NetworkIdentifier const& netId, SubClientId subId) {
+-    auto handler = ll::service::getServerNetworkHandler();
+-    return handler ? handler->_getServerPlayer(netId, subId) : nullptr;
++    return gamemod_sandbox::onThreadSender(netId, subId);
+ }
+ 
+ TableBlockState readTableState(Block const& block) {
+@@ -443,6 +443,8 @@ bool deliverCraftedOutput(Player& player, pack::GunPackRegistry const& packs, pa
+ }
+ 
+ void handleCraftRequest(Player& player, wb::wire::CraftRequestMsg const& req) {
++    gamemod_sandbox::NativeInventoryScope transition;
++    if (gamemod_sandbox::locked(player)) return;
+     auto reply = [&](bool ok, std::string msg) {
+         net::WorkbenchCraftResultPacket{wb::wire::CraftResultMsg{req.sequence, ok, std::move(msg)}}.sendTo(player);
+     };
+@@ -581,6 +583,8 @@ LL_TYPE_INSTANCE_HOOK(
+     BlockPos const& position,
+     bool            withData
+ ) {
++    gamemod_sandbox::NativeInventoryScope transition;
++    if (gamemod_sandbox::locked(*this)) return;
+     if (withData) {
+         auto const& region = this->getDimensionBlockSource();
+         if (isWithinHeightAndLoaded(region, position)) {
+@@ -638,6 +642,8 @@ LL_TYPE_INSTANCE_HOOK(
+ }
+ 
+ void handleServerWorkbenchUse(Player& player, BlockPos const& blockPos, Block const& block) {
++    gamemod_sandbox::NativeInventoryScope transition;
++    if (gamemod_sandbox::locked(player)) return;
+     if (!isServerSidePlayer(player)) return;
+     if (player.isSneaking() || !player.isAlive() || player.isDead() || player.isSpectator()) return;
+     if (!wb::isWorkbenchBlockName(block.getTypeName())) return;
+@@ -692,6 +698,15 @@ bool shouldSuppressServerUseItem(Player const& player) {
+ 
+ } // namespace
+ 
++bool hasPendingSandboxPlacement(Player const& player) {
++    auto const uid = player.getOrCreateUniqueID().rawID;
++    std::unique_lock lock(mutex, std::try_to_lock);
++    // Workbench open sessions hold coordinates, filter and sequence only;
++    // crafting checks the sandbox before any synchronous inventory mutation.
++    // Refuse the separate, not-yet-consumed placement handoff.
++    return !lock.owns_lock() || pendingPlacements.contains(uid);
++}
++
+ void reloadConfig() {
+     bool const enabled = config::serverConfig().enableDefaultGunSmithTableFilter;
+     tableFilterConfig.store(enabled, std::memory_order_relaxed);
+@@ -721,6 +736,7 @@ void enable() {
+     listeners[0] = bus.emplaceListener<ll::event::PlayerPlacingBlockEvent>([](ll::event::PlayerPlacingBlockEvent& event) {
+         auto& player = event.self();
+         if (!isServerSidePlayer(player)) return;
++        if (event.isCancelled()) return;
+         auto const& held = player.getSelectedItem();
+         if (held.isNull() || !wb::isWorkbenchBlockName(held.getTypeName())) return;
+         auto& region = player.getDimensionBlockSource();
+diff --git a/src/mod/TaczMod.cpp b/src/mod/TaczMod.cpp
+index d7f126e4ee3ebf29d602ed3a557ac55cb75ebe45..700ccc54bca231052ba7c5432c1853b79f7dc3f0 100644
+--- a/src/mod/TaczMod.cpp
++++ b/src/mod/TaczMod.cpp
+@@ -5,6 +5,10 @@
+ #include "config/RuntimeConfig.h"
+ 
+ #include "server/BulletSystem.h"
++#if defined(TACZ_SERVER) && __has_include("server/GameModCombatPolicy.h")
++#include "server/GameModCombatPolicy.h"
++#define TACZ_HAS_GAMEMOD_COMBAT_POLICY 1
++#endif
+ #include "server/CollabPainting.h"
+ #include "server/CreativeCatalog.h"
+ #include "server/ServerProbe.h"
+@@ -107,8 +111,8 @@ bool TaczMod::enable() {
+     server::probe::enable();
+     server::hitinput::enable();
+     server::bullet::enable();
+-    server::shooter::enable();
+     server::refit::enable();
++    server::shooter::enable();
+     block::workbench::enable();
+     server::workbench::enable();
+     server::blocks::enable();
+@@ -129,12 +133,22 @@ bool TaczMod::enable() {
+     client::workbench::enable();
+     client::ammostorage::enable();
+     client::settings::enable();
++#endif
++#ifdef TACZ_HAS_GAMEMOD_COMBAT_POLICY
++    server::game_mod_combat::beginEnable();
+ #endif
+     return true;
+ }
+ 
+ bool TaczMod::disable() {
++#ifdef TACZ_HAS_GAMEMOD_COMBAT_POLICY
++    if (!server::game_mod_combat::beginDisable()) {
++        getSelf().getLogger().warn("Cannot disable TaCZ while the GameMOD combat policy lease is installed.");
++        return false;
++    }
++#endif
+     getSelf().getLogger().debug("Disabling...");
++    server::refit::disable(); // drain refit before retiring inventory and companion subsystems
+     nbt::disableStackLimitProbe();
+     nbt::disablePackItems();
+ #ifdef TACZ_CLIENT
+@@ -158,7 +172,6 @@ bool TaczMod::disable() {
+     server::blocks::disable();
+     server::workbench::disable();
+     block::workbench::disable();
+-    server::refit::disable();
+     server::shooter::disable();
+     server::hitinput::disable();
+     server::bullet::disable();
+@@ -168,6 +181,12 @@ bool TaczMod::disable() {
+ }
+ 
+ bool TaczMod::unload() {
++#ifdef TACZ_HAS_GAMEMOD_COMBAT_POLICY
++    if (!server::game_mod_combat::beginDisable()) {
++        getSelf().getLogger().warn("Cannot unload TaCZ while the GameMOD combat policy lease is installed.");
++        return false;
++    }
++#endif
+     getSelf().getLogger().debug("Unloading...");
+ #ifdef TACZ_CLIENT
+     client::hud::disable();
+diff --git a/src/nbt/AttachmentItem.cpp b/src/nbt/AttachmentItem.cpp
+index df68fff2e4746e37a834d49b28d463f78dd017e9..c2b0c872d377e3c5af2d9820745948a958fbae0d 100644
+--- a/src/nbt/AttachmentItem.cpp
++++ b/src/nbt/AttachmentItem.cpp
+@@ -24,6 +24,7 @@
+ #include "mc/world/item/SaveContext.h"
+ #include "mc/world/actor/player/Player.h"
+ #include "mc/world/actor/player/Inventory.h"
++#include <algorithm>
+ #include <stdexcept>
+ 
+ namespace tacz::nbt {
+@@ -58,7 +59,7 @@ bool isVirtualOemStack(ItemStack const& stack) {
+ }
+ std::string change(Player& player,int sourceSlot,std::string const& requested,bool detach,
+     std::string const& virtualAttachmentId,std::optional<gun::AttachmentRejection>& rejection,
+-    std::string_view authorizedSession={}) {
++    std::string_view authorizedSession={}, RefitCommitCheck const& canCommit={}) {
+     using namespace gun;
+     bool const installVirtual = !detach && !virtualAttachmentId.empty();
+     auto& inventory=player.getInventory();
+@@ -244,6 +245,13 @@ std::string change(Player& player,int sourceSlot,std::string const& requested,bo
+         debug::invwatch::ModWriteScope scope{detach ? "attachment-detach" : "attachment-attach",slot,&inventory};
+         model::writeServerInventorySlot(inventory,slot,value);
+     };
++    if (gunSession.marked) {
++        // Verify the plan still names the same complete stacks, then recheck
++        // the live provider/inventory boundary immediately before first write.
++        if (player.getSelectedItemSlot() != gunSlot || std::any_of(changes.begin(), changes.end(),
++                [&](auto const& change) { return !matches(change.slot, change.before); })
++            || !canCommit || !canCommit()) return "Managed refit is no longer ready to commit";
++    }
+     auto committed=commitAttachmentChanges(changes,write,matches);
+     // Both full stack values are now committed (or restored). Same-slot tracked
+     // sync updates the transaction baseline even for equal-count NBT changes.
+@@ -267,9 +275,10 @@ std::string change(Player& player,int sourceSlot,std::string const& requested,bo
+     return {};
+ }
+ }
+-RefitOutcome attachInventoryItemDetailed(Player& player,int sourceSlot,std::string_view authorizedSession) {
++RefitOutcome attachInventoryItemDetailed(Player& player, int sourceSlot, std::string_view authorizedSession,
++    RefitCommitCheck const& canCommit) {
+     RefitOutcome outcome;
+-    try { outcome.error=change(player,sourceSlot,{},false,{},outcome.rejection,authorizedSession); }
++    try { outcome.error=change(player,sourceSlot,{},false,{},outcome.rejection,authorizedSession,canCommit); }
+     catch (std::exception const& e) { outcome.error=std::string("Attachment operation failed: ")+e.what(); }
+     return outcome;
+ }
+@@ -279,9 +288,10 @@ RefitOutcome attachVirtualOemDetailed(Player& player,std::string const& type,std
+     catch (std::exception const& e) { outcome.error=std::string("Attachment operation failed: ")+e.what(); }
+     return outcome;
+ }
+-RefitOutcome detachInventoryItemDetailed(Player& player,std::string const& type,std::string_view authorizedSession) {
++RefitOutcome detachInventoryItemDetailed(Player& player, std::string const& type, std::string_view authorizedSession,
++    RefitCommitCheck const& canCommit) {
+     RefitOutcome outcome;
+-    try { outcome.error=change(player,-1,type,true,{},outcome.rejection,authorizedSession); }
++    try { outcome.error=change(player,-1,type,true,{},outcome.rejection,authorizedSession,canCommit); }
+     catch (std::exception const& e) { outcome.error=std::string("Attachment operation failed: ")+e.what(); }
+     return outcome;
+ }
+diff --git a/src/nbt/AttachmentItem.h b/src/nbt/AttachmentItem.h
+index 48ae656888a58caaa7c68ba1001d6ef4d7cb3cb8..1c611f6418292cfc62a0db5c33c8f2fb14758cf7 100644
+--- a/src/nbt/AttachmentItem.h
++++ b/src/nbt/AttachmentItem.h
+@@ -1,4 +1,5 @@
+ #pragma once
++#include <functional>
+ #include <optional>
+ #include <string>
+ #include <string_view>
+@@ -14,7 +15,11 @@ struct RefitOutcome {
+     std::string error;
+     std::optional<gun::AttachmentRejection> rejection;
+ };
+-RefitOutcome attachInventoryItemDetailed(Player& player,int sourceSlot,std::string_view authorizedSession={});
++// Managed callers must supply a synchronous final check at the first write boundary.
++using RefitCommitCheck = std::function<bool()>;
++RefitOutcome attachInventoryItemDetailed(Player& player, int sourceSlot, std::string_view authorizedSession = {},
++    RefitCommitCheck const& canCommit = {});
+ RefitOutcome attachVirtualOemDetailed(Player& player,std::string const& type,std::string const& attachmentId);
+-RefitOutcome detachInventoryItemDetailed(Player& player,std::string const& type,std::string_view authorizedSession={});
++RefitOutcome detachInventoryItemDetailed(Player& player, std::string const& type, std::string_view authorizedSession = {},
++    RefitCommitCheck const& canCommit = {});
+ }

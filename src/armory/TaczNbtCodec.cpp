@@ -52,19 +52,6 @@ namespace {
     return std::make_unique<CompoundTag>();
 }
 
-[[nodiscard]] ArmoryItem const*
-findAttachmentArmoryItem(std::vector<ArmoryItem> const& armoryItems, std::string const& idOrEntityId) noexcept {
-    for (auto const& item : armoryItems) {
-        if (item.category != ArmoryCategory::Attachment) {
-            continue;
-        }
-        if (item.taczEntityId == idOrEntityId || item.id == idOrEntityId) {
-            return &item;
-        }
-    }
-    return nullptr;
-}
-
 } // namespace
 
 std::vector<uint8_t> encodeItemStackBinary(ItemStack const& stack) {
@@ -220,86 +207,60 @@ bool isTaczAmmoBox(ItemStackBase const& stack, TaczConfig const& cfg) {
     return matchesItemType(stack, cfg.ammoBoxItemId, "tacz:ammo_box");
 }
 
-std::optional<std::string> composeCustomizedGun(
-    std::string const&                                   baseGunNbtB64,
-    std::array<std::string, kAttachmentSlotCount> const& targetAttachmentIds,
-    std::vector<ArmoryItem> const&                       armoryItems,
-    std::string const&                                   fireModeOverride,
-    std::string&                                         outError
-) {
-    outError.clear();
-
-    auto stackOpt = decodeItemStack(baseGunNbtB64);
-    if (!stackOpt || stackOpt->isNull()) {
-        outError = "基础武器 NBT 解码失败";
-        return std::nullopt;
+int readAmmoBoxRounds(ItemStackBase const& stack) {
+    if (stack.isNull() || !stack.mUserData) return 0;
+    auto const& tag = *stack.mUserData;
+    for (auto const* key : {"Creative", "AllTypeCreative"}) {
+        if (tag.contains(key, Tag::Byte) && tag[key].get<ByteTag>().data != 0) return 1000000;
     }
+    return tag.contains("AmmoCount", Tag::Int) ? std::clamp(tag["AmmoCount"].get<IntTag>().data, 0, 1000000) : 0;
+}
 
-    auto              userData   = cloneOrCreateUserData(*stackOpt);
-    TaczConfig const& taczCfg    = ConfigManager::getInstance().get().tacz;
-    std::string const defAttType = taczCfg.attachmentItemId.empty() ? std::string("tacz:attachment")
-                                                                    : taczCfg.attachmentItemId;
+bool isTaczItemType(ItemStackBase const& stack, TaczConfig const& cfg) {
+    return matchesItemType(stack, cfg.gunItemId, "tacz:modern_kinetic_gun")
+        || matchesItemType(stack, cfg.attachmentItemId, "tacz:attachment")
+        || matchesItemType(stack, cfg.ammoItemId, "tacz:ammo")
+        || matchesItemType(stack, cfg.ammoBoxItemId, "tacz:ammo_box");
+}
 
-    for (size_t i = 0; i < kAttachmentSlotCount; ++i) {
-        auto const         slot     = static_cast<AttachmentSlot>(i);
-        auto const         nbtKey   = toNbtKey(slot);
-        std::string const& targetId = targetAttachmentIds[i];
+std::unique_ptr<CompoundTag> serializeInstalledAttachment(ItemStack const& stack) {
+    auto context = SaveContextFactory::createCloneSaveContext();
+    if (stack.isNull() || !context) return {};
+    auto saved = stack.save(*context);
+    if (!saved || !saved->contains("tag", Tag::Compound)) return {};
+    (*saved)["id"] = StringTag{stack.getTypeName()};
+    (*saved)["Count"] = ByteTag{1};
+    return saved;
+}
 
-        if (targetId.empty()) {
-            userData->erase(nbtKey);
-            continue;
-        }
+std::string selectedAdapter(CompoundTag const& gunTag, AttachmentSlot slot) {
+    auto const key = toNbtKey(slot);
+    if (key.empty() || !gunTag.contains("SlotAdapters", Tag::Compound)) return {};
+    return readStringOrEmpty(gunTag["SlotAdapters"].get<CompoundTag>(), key.substr(10));
+}
 
-        ArmoryItem const* matched    = findAttachmentArmoryItem(armoryItems, targetId);
-        std::string       attEntity  = (matched && !matched->taczEntityId.empty()) ? matched->taczEntityId : targetId;
-        std::string       attItemId  = defAttType;
-        CompoundTag       attSubTag;
+void fillMagazine(ItemStack& stack, int capacity, bool chambered, std::string const& fireMode) {
+    if (stack.isNull() || capacity <= 0) return;
+    auto tag = cloneOrCreateUserData(stack);
+    (*tag)["GunCurrentAmmoCount"] = IntTag{capacity};
+    (*tag)["HasBulletInBarrel"] = ByteTag{static_cast<signed char>(chambered)};
+    if (!fireMode.empty()) (*tag)["GunFireMode"] = StringTag{fireMode};
+    tag->erase("HeatAmount");
+    tag->erase("OverHeated");
+    tag->erase("DummyAmmo");
+    tag->erase("MaxDummyAmmo");
+    tag->erase("TaczAttachmentRevision");
+    stack.setUserData(std::move(tag));
+    stack.set(1);
+}
 
-        if (matched && !matched->rawItemNbtB64.empty()) {
-            if (auto attStackOpt = decodeItemStack(matched->rawItemNbtB64); attStackOpt && !attStackOpt->isNull()) {
-                if (std::string typeName = attStackOpt->getTypeName(); !typeName.empty()) {
-                    attItemId = std::move(typeName);
-                }
-                if (attStackOpt->mUserData) {
-                    attSubTag = *attStackOpt->mUserData;
-                    attSubTag.erase(kSandboxMarkerKey);
-                    attSubTag.erase(kItemLockKey);
-                    if (matched->taczEntityId.empty()) {
-                        if (auto extracted = extractAttachmentId(attSubTag); extracted && !extracted->empty()) {
-                            attEntity = *extracted;
-                        }
-                    }
-                }
-            }
-        }
-
-        attSubTag["AttachmentId"] = StringTag{attEntity};
-
-        CompoundTag attEntry;
-        attEntry["id"]    = StringTag{attItemId};
-        attEntry["Count"] = ByteTag{1};
-        attEntry["tag"]   = std::move(attSubTag);
-
-        (*userData)[nbtKey] = std::move(attEntry);
-    }
-
-    userData->erase(kSandboxMarkerKey);
-    userData->erase(kItemLockKey);
-
-    if (!fireModeOverride.empty()) {
-        (*userData)["GunFireMode"] = StringTag{fireModeOverride};
-    }
-    (*userData)["HasBulletInBarrel"] = ByteTag{1};
-
-    stackOpt->setUserData(std::move(userData));
-    stackOpt->set(1);
-
-    std::string encoded = encodeItemStack(*stackOpt);
-    if (encoded.empty()) {
-        outError = "合成武器 NBT 编码失败";
-        return std::nullopt;
-    }
-    return encoded;
+void clearInstalledAttachments(ItemStack& stack) {
+    if (stack.isNull() || !stack.mUserData) return;
+    auto tag = stack.mUserData->clone();
+    for (std::size_t i = 0; i < kAttachmentSlotCount; ++i) tag->erase(toNbtKey(static_cast<AttachmentSlot>(i)));
+    tag->erase("SlotAdapters");
+    tag->erase("TaczBuiltinZoomNumber");
+    stack.setUserData(std::move(tag));
 }
 
 ItemStack createAmmoBox(std::string const& ammoId, int totalRounds, int level, TaczConfig const& cfg) {

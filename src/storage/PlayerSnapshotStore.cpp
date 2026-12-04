@@ -1,5 +1,6 @@
 #include "storage/PlayerSnapshotStore.h"
 
+#include "combat/ArenaProtector.h"
 #include "core/Logger.h"
 
 #include "mc/deps/core/math/Vec2.h"
@@ -137,7 +138,31 @@ PlayerSnapshotStore& PlayerSnapshotStore::getInstance() {
 void PlayerSnapshotStore::initialize(SqliteDb* db) { mDb = db; }
 
 bool PlayerSnapshotStore::hasActiveSnapshot(std::string_view uuid) const {
-    return mDb && mDb->isOpen() && mDb->hasActiveSnapshot(uuid);
+    if (!mDb || !mDb->isOpen()) return true;
+    std::string error;
+    auto const row = mDb->getActiveSnapshot(uuid, &error);
+    return row.has_value() || !error.empty();
+}
+
+bool PlayerSnapshotStore::hasActiveSnapshotFor(
+    std::string_view uuid, std::string_view contextType, std::string_view roomId, std::string& outError
+) const {
+    outError.clear();
+    if (!mDb || !mDb->isOpen()) {
+        outError = "快照数据库未初始化";
+        return false;
+    }
+    auto const row = mDb->getActiveSnapshot(uuid, &outError);
+    if (!outError.empty()) return false;
+    if (!row) {
+        outError = "未找到待恢复的背包快照";
+        return false;
+    }
+    if (row->contextType != contextType || row->roomId != roomId) {
+        outError = "待恢复的快照不属于当前会话";
+        return false;
+    }
+    return true;
 }
 
 bool PlayerSnapshotStore::captureAndSave(
@@ -152,6 +177,10 @@ bool PlayerSnapshotStore::captureAndSave(
         return false;
     }
 
+    if (ArenaProtector::hasOpenVanillaScreen(player)) {
+        outError = "请先关闭原版容器/物品栏并放下光标上的物品，再进入游戏会话。";
+        return false;
+    }
     auto const uuid = player.getUuid().asString();
     // No new context may proceed while an earlier inventory is pending recovery.
     if (mDb->getActiveSnapshot(uuid, &outError)) {

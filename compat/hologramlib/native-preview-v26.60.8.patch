@@ -1,0 +1,742 @@
+diff --git a/platform/levilamina/src/container/ContainerMenuManager.Interaction.cpp b/platform/levilamina/src/container/ContainerMenuManager.Interaction.cpp
+index 146ebca..c2f4965 100644
+--- a/platform/levilamina/src/container/ContainerMenuManager.Interaction.cpp
++++ b/platform/levilamina/src/container/ContainerMenuManager.Interaction.cpp
+@@ -59,7 +59,7 @@ bool ContainerMenuManager::setItemEnchanted(
+     {
+         std::lock_guard lock(mMutex);
+         bool const      patched = mMenus.withObject(menuId, [&](Menu& menu) -> bool {
+-            if (slot < 0 || slot >= static_cast<int>(menu.spec.items.size()))
++            if (menu.preview || slot < 0 || slot >= static_cast<int>(menu.spec.items.size()))
+                 return false;
+             if (slot < static_cast<int>(menu.spec.items.size()))
+                 menu.spec.items[slot] = item;
+@@ -190,7 +190,22 @@ bool ContainerMenuManager::handleInteractiveRequest(
+     return true;
+ }
+ 
+-bool ContainerMenuManager::handleContainerClose(std::string const& playerName, int containerId) {
++bool ContainerMenuManager::isPreviewRequest(Player const& player, std::vector<RequestSlot> const& slots) const {
++    std::lock_guard lock(mMutex);
++    auto const it = mByPlayer.find(player.getRealName());
++    if (it == mByPlayer.end()) return false;
++    return mMenus.withObject(it->second, [&](Menu const& menu) {
++        if (!menu.preview || !menu.uiOpen || !matchesPreviewOwner(player, menu)) return false;
++        return std::any_of(slots.begin(), slots.end(), [&](RequestSlot const& ref) {
++            if (ref.containerId >= 0) return ref.containerId == menu.containerId;
++            // The client may identify its current block container by enum only.
++            return ref.container == static_cast<int>(::ContainerEnumName::LevelEntityContainer);
++        });
++    });
++}
++
++bool ContainerMenuManager::handleContainerClose(Player& player, int containerId) {
++    auto const playerName = player.getRealName();
+     hologramlib::ContainerClickEvent event;
+     Menu                             copy;
+     {
+@@ -199,7 +214,7 @@ bool ContainerMenuManager::handleContainerClose(std::string const& playerName, i
+         if (byPlayer == mByPlayer.end())
+             return false;
+         bool const hit = mMenus.withObject(byPlayer->second, [&](Menu const& menu) -> bool {
+-            if (menu.containerId != containerId)
++            if (menu.containerId != containerId || !matchesPreviewOwner(player, menu))
+                 return false;
+             copy = menu;
+             return true;
+@@ -215,14 +230,12 @@ bool ContainerMenuManager::handleContainerClose(std::string const& playerName, i
+     }
+     dispatch(event);
+ 
+-    if (auto* player = container_util::findPlayerByName(playerName)) {
+-        if (copy.spec.useMinecart) {
+-            proto::RemoveActorPacket remove;
+-            remove.entity_id = proto::ActorUniqueID{static_cast<std::int64_t>(copy.carrierUniqueId)};
+-            container_util::sendPacket(*player, remove);
+-        } else {
+-            restoreRealBlocks(*player, copy);
+-        }
++    if (copy.spec.useMinecart) {
++        proto::RemoveActorPacket remove;
++        remove.entity_id = proto::ActorUniqueID{static_cast<std::int64_t>(copy.carrierUniqueId)};
++        container_util::sendPacket(player, remove);
++    } else if (!copy.preview || static_cast<int>(player.getDimensionId()) == copy.preview->dimension) {
++        restoreRealBlocks(player, copy);
+     }
+     return true;
+ }
+diff --git a/platform/levilamina/src/container/ContainerMenuManager.cpp b/platform/levilamina/src/container/ContainerMenuManager.cpp
+index 78c45c6..f67971d 100644
+--- a/platform/levilamina/src/container/ContainerMenuManager.cpp
++++ b/platform/levilamina/src/container/ContainerMenuManager.cpp
+@@ -23,6 +23,7 @@
+ #include <mc/network/Compressibility.h>
+ #include <mc/network/NetworkPeer.h>
+ #include <mc/network/NetworkSystem.h>
++#include <mc/network/packet/InventoryContentPacket.h>
+ #include <mc/network/packet/InventorySlotPacket.h>
+ #include <mc/network/packet/InventorySlotPacketPayload.h>
+ #include <mc/world/actor/player/Player.h>
+@@ -107,7 +108,13 @@ ContainerMenuManager& ContainerMenuManager::getInstance() {
+     return instance;
+ }
+ 
+-int ContainerMenuManager::allocateContainerId() {
++bool ContainerMenuManager::matchesPreviewOwner(Player const& player, Menu const& menu) {
++    return !menu.preview || (menu.preview->ownerUuid == player.getUuid()
++           && menu.preview->ownerNetwork == player.getNetworkIdentifier()
++           && menu.preview->ownerSubClient == player.getClientSubId());
++}
++
++int ContainerMenuManager::allocateContainerId(bool preview) {
+     auto const now = container_util::nowTick();
+ 
+     for (auto it = mIdFreedTick.begin(); it != mIdFreedTick.end();) {
+@@ -120,7 +127,10 @@ int ContainerMenuManager::allocateContainerId() {
+     for (int i = 0; i < 99; ++i) {
+         int const candidate = mNextContainerId;
+         mNextContainerId    = (mNextContainerId >= 199) ? 101 : (mNextContainerId + 1);
+-        bool used           = mIdFreedTick.contains(candidate);
++        // Native preview content uses signed ContainerID on the wire. Do not wrap into
++        // negative/reserved IDs; leave the stock display-only allocator alone.
++        if (preview && candidate > 118) continue;
++        bool used = mIdFreedTick.contains(candidate);
+         if (!used) {
+             mMenus.forEachLocked([&](int64_t, Menu const& menu) {
+                 if (menu.containerId == candidate)
+@@ -216,8 +226,12 @@ void ContainerMenuManager::laterSendBlocks(std::string playerName, int64_t menuI
+     Menu copy;
+     if (!snapshotMenu(menuId, copy))
+         return;
+-    if (!isCurrentEpoch(copy))
++    if (!isCurrentEpoch(copy) || !matchesPreviewOwner(*player, copy)) return;
++    if (copy.preview && static_cast<int>(player->getDimensionId()) != copy.preview->dimension) {
++        HLIB_LOG_WARN("[ContainerPreview] player={} menuId={} reason=viewer-dimension-changed", playerName, menuId);
++        close(menuId);
+         return;
++    }
+     sendChestBlocks(*player, copy);
+ }
+ 
+@@ -228,9 +242,32 @@ void ContainerMenuManager::laterSendOpen(std::string playerName, int64_t menuId)
+     Menu copy;
+     if (!snapshotMenu(menuId, copy))
+         return;
+-    if (!isCurrentEpoch(copy))
++    if (!isCurrentEpoch(copy) || !matchesPreviewOwner(*player, copy)) return;
++    if (copy.preview && static_cast<int>(player->getDimensionId()) != copy.preview->dimension) {
++        HLIB_LOG_WARN("[ContainerPreview] player={} menuId={} reason=viewer-dimension-changed", playerName, menuId);
++        close(menuId);
+         return;
+-    sendContainerOpen(*player, copy);
++    }
++    if (copy.preview) {
++        auto const id = static_cast<::ContainerID>(copy.containerId);
++        ::FullContainerName const name{::ContainerEnumName::LevelEntityContainer, std::nullopt};
++        ::InventoryContentPacket const content{::InventoryContentPacketPayload(id, copy.preview->stacks, name, ::ItemStack{})};
++        // Both messages use the same ordered peer stream; the client must know the ID first.
++        auto const ordered = wire::Reliability::ReliableOrdered;
++        auto const opened = wire::sendUnchecked(
++            *player, container::makeContainerOpen(copy.containerId, copy.posX, copy.posY, copy.posZ), ordered);
++        auto const sentContent = opened && wire::sendUnchecked(*player, content, ordered);
++        if (!sentContent) {
++            HLIB_LOG_WARN("[ContainerPreview] player={} menuId={} containerId={} reason={}",
++                          playerName, menuId, copy.containerId, opened ? "inventory-content-send-failed" : "container-open-send-failed");
++            close(menuId);
++            return;
++        }
++        HLIB_LOG_INFO("[ContainerPreview] player={} menuId={} containerId={} sent-slots={}",
++                      playerName, menuId, copy.containerId, copy.preview->stacks.size());
++    } else {
++        sendContainerOpen(*player, copy);
++    }
+     std::lock_guard lock(mMutex);
+     mMenus.withObject(menuId, [&](Menu& menu) {
+         menu.uiOpen = true;
+@@ -262,6 +299,25 @@ int64_t ContainerMenuManager::open(std::string const& playerName, hologramlib::C
+         return -1;
+     }
+ 
++    return openMenu(*player, spec);
++}
++
++int64_t ContainerMenuManager::openPreview(Player& player, std::string const& title, std::vector<::ItemStack> stacks) {
++    if (hlibDomainDisabled("HLIB_NO_CONTAINER") || player.getUuid() == ::mce::UUID{}
++        || player.getClientSubId() != ::SubClientId::PrimaryClient || stacks.empty() || stacks.size() > 54) return -1;
++    hologramlib::ContainerMenuSpec spec;
++    spec.rows = stacks.size() > 27 ? 6 : 3;
++    spec.title = title.empty() ? "容器预览" : title;
++    stacks.resize(static_cast<std::size_t>(spec.rows) * 9);
++    auto preview = std::make_shared<Preview const>(Preview{
++        player.getUuid(), player.getNetworkIdentifier(), player.getClientSubId(),
++        static_cast<int>(player.getDimensionId()), std::move(stacks)});
++    return openMenu(player, spec, std::move(preview));
++}
++
++int64_t ContainerMenuManager::openMenu(
++    Player& player, hologramlib::ContainerMenuSpec const& spec, std::shared_ptr<Preview const> preview) {
++    auto const playerName = player.getRealName();
+     int64_t previous = -1;
+     {
+         std::lock_guard lock(mMutex);
+@@ -274,15 +330,16 @@ int64_t ContainerMenuManager::open(std::string const& playerName, hologramlib::C
+     Menu menu;
+     menu.playerName = playerName;
+     menu.spec       = spec;
+-    pickCarrierPos(*player, menu.posX, menu.posY, menu.posZ);
++    menu.preview    = std::move(preview);
++    pickCarrierPos(player, menu.posX, menu.posY, menu.posZ);
+     if (spec.useMinecart) {
+-        menu.posY             = static_cast<int>(player->getPosition().y) + 5;
++        menu.posY             = static_cast<int>(player.getPosition().y) + 5;
+         menu.carrierUniqueId  = nextCarrierUniqueId();
+         menu.carrierRuntimeId = nextCarrierRuntimeId();
+     }
+     {
+         std::lock_guard lock(mMutex);
+-        menu.containerId = allocateContainerId();
++        menu.containerId = allocateContainerId(menu.preview != nullptr);
+         menu.ownerEpoch  = ++mPlayerEpoch[playerName];
+         if (menu.containerId == 0) {
+             HLIB_LOG_WARN("[ContainerMenu] 容器 id 用尽（玩家 {}）", playerName);
+@@ -362,8 +419,10 @@ bool ContainerMenuManager::update(int64_t menuId, hologramlib::ContainerMenuSpec
+     {
+         std::lock_guard lock(mMutex);
+         if (!mMenus.withObject(menuId, [&](Menu& menu) {
++                if (menu.preview) return false;
+                 menu.spec = spec;
+                 copy      = menu;
++                return true;
+             })) {
+             return false;
+         }
+@@ -407,9 +466,11 @@ bool ContainerMenuManager::setTitle(int64_t menuId, std::string const& title) {
+     {
+         std::lock_guard lock(mMutex);
+         if (!mMenus.withObject(menuId, [&](Menu& menu) {
++                if (menu.preview) return false;
+                 menu.spec.title = title;
+                 spec            = menu.spec;
+                 playerName      = menu.playerName;
++                return true;
+             })) {
+             return false;
+         }
+@@ -424,7 +485,9 @@ bool ContainerMenuManager::setTitle(int64_t menuId, std::string const& title) {
+ bool ContainerMenuManager::setInteractive(int64_t menuId, bool on) {
+     std::lock_guard lock(mMutex);
+     return mMenus.withObject(menuId, [&](Menu& menu) {
++        if (menu.preview) return !on;
+         menu.spec.interactive = on;
++        return true;
+     });
+ }
+ 
+@@ -443,14 +506,18 @@ bool ContainerMenuManager::close(int64_t menuId) {
+             mByPlayer.erase(byPlayer);
+         }
+     }
+-    if (auto* player = container_util::findPlayerByName(copy.playerName)) {
+-        container_util::sendPacket(*player, container::makeContainerClose(copy.containerId));
++    if (auto* player = container_util::findPlayerByName(copy.playerName); player && matchesPreviewOwner(*player, copy)) {
++        if (copy.preview) {
++            (void)wire::sendUnchecked(*player, container::makeContainerClose(copy.containerId), wire::Reliability::ReliableOrdered);
++        } else {
++            container_util::sendPacket(*player, container::makeContainerClose(copy.containerId));
++        }
+         if (copy.spec.useMinecart) {
+ 
+             proto::RemoveActorPacket remove;
+             remove.entity_id = proto::ActorUniqueID{static_cast<std::int64_t>(copy.carrierUniqueId)};
+             container_util::sendPacket(*player, remove);
+-        } else {
++        } else if (!copy.preview || static_cast<int>(player->getDimensionId()) == copy.preview->dimension) {
+             restoreRealBlocks(*player, copy);
+         }
+     }
+diff --git a/platform/levilamina/src/container/ContainerMenuManager.h b/platform/levilamina/src/container/ContainerMenuManager.h
+index 4aa8a3a..504b6e5 100644
+--- a/platform/levilamina/src/container/ContainerMenuManager.h
++++ b/platform/levilamina/src/container/ContainerMenuManager.h
+@@ -5,10 +5,15 @@
+ #include "hologramlib/HologramLib.h"
+ 
+ #include <ll/api/io/Logger.h>
++#include <mc/common/SubClientId.h>
++#include <mc/network/NetworkIdentifier.h>
++#include <mc/platform/UUID.h>
++#include <mc/world/item/ItemStack.h>
+ 
+ #include <cstdint>
+ #include <deque>
+ #include <functional>
++#include <memory>
+ #include <mutex>
+ #include <string>
+ #include <unordered_map>
+@@ -24,6 +29,7 @@ public:
+     static ContainerMenuManager& getInstance();
+ 
+     int64_t open(std::string const& playerName, hologramlib::ContainerMenuSpec const& spec);
++    int64_t openPreview(::Player& player, std::string const& title, std::vector<::ItemStack> stacks);
+ 
+     bool update(int64_t menuId, hologramlib::ContainerMenuSpec const& spec);
+ 
+@@ -67,7 +73,8 @@ public:
+ 
+     bool handleInteractiveRequest(std::string const& playerName, std::vector<RequestSlot> const& slots, int amount);
+ 
+-    bool handleContainerClose(std::string const& playerName, int containerId);
++    [[nodiscard]] bool isPreviewRequest(::Player const& player, std::vector<RequestSlot> const& slots) const;
++    bool handleContainerClose(::Player& player, int containerId);
+ 
+     [[nodiscard]] bool hasMenuFor(std::string const& playerName) const;
+ 
+@@ -80,6 +87,14 @@ public:
+ private:
+     ContainerMenuManager() = default;
+ 
++    struct Preview {
++        ::mce::UUID              ownerUuid;
++        ::NetworkIdentifier     ownerNetwork;
++        ::SubClientId           ownerSubClient;
++        int                     dimension;
++        std::vector<::ItemStack> stacks;
++    };
++
+     struct Menu {
+         int64_t     menuId{0};
+         std::string playerName;
+@@ -93,6 +108,7 @@ private:
+         std::uint64_t                  carrierUniqueId{0};
+         std::uint64_t                  carrierRuntimeId{0};
+         hologramlib::ContainerMenuSpec spec;
++        std::shared_ptr<Preview const> preview;
+ 
+         bool uiOpen{false};
+ 
+@@ -105,7 +121,10 @@ private:
+         [[nodiscard]] int  slotCount() const { return isBig() ? 54 : 27; }
+     };
+ 
+-    int allocateContainerId();
++    int64_t openMenu(
++        ::Player& player, hologramlib::ContainerMenuSpec const& spec, std::shared_ptr<Preview const> preview = {});
++    [[nodiscard]] static bool matchesPreviewOwner(::Player const& player, Menu const& menu);
++    int allocateContainerId(bool preview);
+ 
+     void dispatch(hologramlib::ContainerClickEvent const& event);
+ 
+diff --git a/platform/levilamina/src/container/ContainerPreview.cpp b/platform/levilamina/src/container/ContainerPreview.cpp
+index 3fa8159..9af2cd9 100644
+--- a/platform/levilamina/src/container/ContainerPreview.cpp
++++ b/platform/levilamina/src/container/ContainerPreview.cpp
+@@ -1,104 +1,49 @@
+ #include "container/ContainerPreview.h"
+ 
++#include "container/ContainerInternal.h"
+ #include "container/ContainerMenuManager.h"
++#include "DiagLog.h"
+ 
+ #include <ll/api/service/Bedrock.h>
+ 
+ #include <mc/world/Container.h>
+-#include <mc/world/item/ItemStack.h>
+ #include <mc/world/level/BlockPos.h>
+ #include <mc/world/level/BlockSource.h>
+ #include <mc/world/level/ChunkPos.h>
+ #include <mc/world/level/Level.h>
++#include <mc/world/level/block/actor/BlockActorType.h>
+ #include <mc/world/level/block/actor/ChestBlockActor.h>
++#include <mc/world/level/block/actor/component/IVanillaMainBlockActorComponent.h>
+ #include <mc/world/level/chunk/ChunkSource.h>
+ #include <mc/world/level/dimension/Dimension.h>
+ #include <mc/world/level/dimension/DimensionType.h>
+ 
+ #include <algorithm>
+-#include <cmath>
++#include <string_view>
++#include <utility>
++#include <vector>
+ 
+ namespace debugshape_export::container {
+ 
+ namespace {
+ 
+-::Container* containerOf(::BlockActor* be) {
+-    if (be == nullptr) {
+-        return nullptr;
+-    }
+-    if (auto* chest = dynamic_cast<::ChestBlockActor*>(be)) {
+-        return chest->getContainer();
+-    }
+-    if (auto* self = dynamic_cast<::Container*>(be)) {
+-        return self;
+-    }
+-    return nullptr;
++::Container const* containerOf(::BlockActor& actor) {
++    auto* component = actor._getMainComponent();
++    return component ? component->getContainer() : nullptr;
+ }
+ 
+-} // namespace
+-
+-int fillSpecFromBlock(
+-    int                             dim,
+-    int                             x,
+-    int                             y,
+-    int                             z,
+-    hologramlib::ContainerMenuSpec& spec,
+-    bool                            allowChunkLoad) {
+-    auto level = ::ll::service::getLevel();
+-    if (!level) {
+-        return -1;
+-    }
+-
+-    auto         dimRef    = level->getDimension(::DimensionType{dim});
+-    ::Dimension* dimension = dimRef.lock().get();
+-    if (dimension == nullptr) {
+-        return -1;
+-    }
+-
+-    ::BlockSource& bs = dimension->getBlockSourceFromMainChunkSource();
+-    ::BlockPos     pos{x, y, z};
+-
+-    // 未加载区块拿不到方块实体，按需加载一次（readOnly，不写回存档）
+-    ::BlockActor* be = bs.getBlockEntity(pos);
+-    if (be == nullptr && allowChunkLoad) {
+-
+-        auto& cs = bs.getChunkSource();
+-        cs.getOrLoadChunk(::ChunkPos{pos}, ::ChunkSource::LoadMode::None, true);
+-        be = bs.getBlockEntity(pos);
+-    }
+-    if (be == nullptr) {
+-        return -2;
+-    }
+-
+-    ::Container* container = containerOf(be);
+-    if (container == nullptr) {
+-        return -3;
+-    }
+-
+-    int const size = container->getContainerSize();
+-    if (size <= 0) {
+-        return -3;
+-    }
+-
+-    int rows  = std::clamp(static_cast<int>(std::ceil(static_cast<double>(size) / 9.0)), 3, 6);
+-    spec.rows = rows;
+-    spec.items.assign(static_cast<std::size_t>(rows) * 9, hologramlib::ContainerMenuItem{});
+-
+-    for (int i = 0; i < size && i < rows * 9; ++i) {
+-        ::ItemStack const& stack = container->getItem(i);
+-        if (stack.isNull() || stack.mCount == 0) {
+-            continue;
+-        }
+-        auto& item  = spec.items[static_cast<std::size_t>(i)];
+-        item.type   = stack.getTypeName();
+-        item.count  = static_cast<int>(stack.mCount);
+-        item.damage = static_cast<int>(stack.getAuxValue());
+-        item.name   = stack.getCustomName();
+-        item.lore   = stack.getCustomLore();
++void copySlots(::Container const& container, std::vector<::ItemStack>& stacks) {
++    int const limit = std::min(container.getContainerSize(), 54 - static_cast<int>(stacks.size()));
++    for (int slot = 0; slot < limit; ++slot) {
++        auto const& stack = container.getItem(slot);
++        auto copy = stack.isNull() ? ::ItemStack{} : stack.clone();
++        copy.mNetIdVariant.get() = ::ItemStackNetIdVariant{};
++        stacks.push_back(std::move(copy));
+     }
+-    return size;
+ }
+ 
++} // namespace
++
+ int64_t previewAt(
+     std::string const& playerName,
+     int                dim,
+@@ -106,23 +51,46 @@ int64_t previewAt(
+     int                y,
+     int                z,
+     std::string const& title) {
++    auto fail = [&](int code, std::string_view reason) -> int64_t {
++        HLIB_LOG_WARN("[ContainerPreview] player={} dim={} pos=({},{},{}) code={} reason={}",
++                      playerName, dim, x, y, z, code, reason);
++        return code;
++    };
+     auto level = ::ll::service::getLevel();
+-    if (!level) {
+-        return -1;
++    if (!level) return fail(-1, "level-unavailable");
++    auto* player = container_util::findPlayerByName(playerName);
++    if (player == nullptr) return fail(-1, "viewer-not-found");
++
++    auto dimension = level->getDimension(::DimensionType{dim}).lock();
++    if (!dimension) return fail(-1, "source-dimension-unavailable");
++
++    auto& blocks = dimension->getBlockSourceFromMainChunkSource();
++    ::BlockPos const pos{x, y, z};
++    auto* actor = blocks.getBlockEntity(pos);
++    if (actor == nullptr) {
++        blocks.getChunkSource().getOrLoadChunk(::ChunkPos{pos}, ::ChunkSource::LoadMode::None, true);
++        actor = blocks.getBlockEntity(pos);
+     }
+-    if (level->getPlayer(playerName) == nullptr) {
+-        return -1;
+-    }
+-
+-    hologramlib::ContainerMenuSpec spec;
+-    spec.title = title.empty() ? std::string{"容器预览"} : title;
+-
+-    int const filled = fillSpecFromBlock(dim, x, y, z, spec, true);
+-    if (filled < 0) {
+-        return filled;
++    if (actor == nullptr) return fail(-2, "source-block-actor-missing");
++
++    auto const* container = containerOf(*actor);
++    if (container == nullptr || container->getContainerSize() <= 0) return fail(-3, "source-container-missing-or-empty");
++
++    std::vector<::ItemStack> stacks;
++    stacks.reserve(54);
++    copySlots(*container, stacks);
++    // Bedrock block actors do not provide the C++ RTTI required by dynamic_cast.
++    if (stacks.size() == 27 && actor->getType() == ::BlockActorType::Chest) {
++        auto* chest = static_cast<::ChestBlockActor*>(actor);
++        ::ChestBlockActor* other = chest->mLargeChestPaired;
++        if (other && other != chest) {
++            auto const* otherContainer = containerOf(*other);
++            if (otherContainer && otherContainer != container) copySlots(*otherContainer, stacks);
++        }
+     }
+-
+-    return ContainerMenuManager::getInstance().open(playerName, spec);
++    auto const id = ContainerMenuManager::getInstance().openPreview(*player, title, std::move(stacks));
++    if (id < 0) return fail(static_cast<int>(id), "menu-registration-rejected");
++    return id;
+ }
+ 
+ } // namespace debugshape_export::container
+diff --git a/platform/levilamina/src/container/ContainerPreview.h b/platform/levilamina/src/container/ContainerPreview.h
+index 3907a7d..71c16af 100644
+--- a/platform/levilamina/src/container/ContainerPreview.h
++++ b/platform/levilamina/src/container/ContainerPreview.h
+@@ -1,7 +1,5 @@
+ #pragma once
+ 
+-#include <hologramlib/HologramLib.h>
+-
+ #include <cstdint>
+ #include <string>
+ 
+@@ -9,12 +7,4 @@ namespace debugshape_export::container {
+ 
+ int64_t previewAt(std::string const& playerName, int dim, int x, int y, int z, std::string const& title);
+ 
+-int fillSpecFromBlock(
+-    int                             dim,
+-    int                             x,
+-    int                             y,
+-    int                             z,
+-    hologramlib::ContainerMenuSpec& spec,
+-    bool                            allowChunkLoad);
+-
+ } // namespace debugshape_export::container
+diff --git a/platform/levilamina/src/container/ContainerResponse.h b/platform/levilamina/src/container/ContainerResponse.h
+index 86ce1d0..5b826fc 100644
+--- a/platform/levilamina/src/container/ContainerResponse.h
++++ b/platform/levilamina/src/container/ContainerResponse.h
+@@ -13,17 +13,24 @@ namespace debugshape_export::container {
+ 
+ namespace proto = ::debugshape_export::core::proto;
+ 
+-inline void sendRequestSuccess(::Player& player, std::vector<std::int32_t> const& requestIds) {
++inline void sendRequestResult(
++    ::Player& player,
++    std::vector<std::int32_t> const& requestIds,
++    proto::ItemStackNetResult result) {
+     if (requestIds.empty())
+         return;
+     proto::ItemStackResponsePacket packet;
+     for (auto const id : requestIds) {
+         proto::ItemStackResponseInfo info;
+-        info.result            = proto::ItemStackNetResult::Success;
++        info.result            = result;
+         info.client_request_id = proto::bp::ItemStackRequestId{id};
+         packet.responses.push_back(std::move(info));
+     }
+     sendProtoPacketToPlayer(player, packet);
+ }
+ 
++inline void sendRequestSuccess(::Player& player, std::vector<std::int32_t> const& requestIds) {
++    sendRequestResult(player, requestIds, proto::ItemStackNetResult::Success);
++}
++
+ } // namespace debugshape_export::container
+diff --git a/platform/levilamina/src/interaction/PlayerInteractionHooks.cpp b/platform/levilamina/src/interaction/PlayerInteractionHooks.cpp
+index dbda08a..a3660ae 100644
+--- a/platform/levilamina/src/interaction/PlayerInteractionHooks.cpp
++++ b/platform/levilamina/src/interaction/PlayerInteractionHooks.cpp
+@@ -28,13 +28,13 @@
+ namespace debugshape_export {
+ namespace {
+ 
+-Player* findPlayerByNetworkId(NetworkIdentifier const& source) {
++Player* findPlayerByNetworkId(NetworkIdentifier const& source, ::SubClientId subClient) {
+     auto level = ll::service::getLevel();
+     if (!level)
+         return nullptr;
+     Player* found = nullptr;
+     level->forEachPlayer([&](Player& p) -> bool {
+-        if (p.getNetworkIdentifier() == source) {
++        if (p.getNetworkIdentifier() == source && p.getClientSubId() == subClient) {
+             found = &p;
+             return false;
+         }
+@@ -219,7 +219,7 @@ LL_TYPE_INSTANCE_HOOK(
+         origin(source, packet);
+         return;
+     }
+-    auto* player = findPlayerByNetworkId(source);
++    auto* player = findPlayerByNetworkId(source, packet.mSenderSubId);
+     if (player == nullptr) {
+         origin(source, packet);
+         return;
+@@ -229,8 +229,23 @@ LL_TYPE_INSTANCE_HOOK(
+         return;
+     }
+ 
++    auto& menus = ContainerMenuManager::getInstance();
++    auto const& requests = packet.mRequests.get();
++    for (auto const& request : requests) {
++        RequestCollector collector;
++        for (auto const& action : request.mActions.get()) std::visit(collector, action);
++        if (!menus.isPreviewRequest(*player, collector.slots)) continue;
++
++        // Reject the batch before any mutation; it can include dependent requests.
++        std::vector<std::int32_t> rejected;
++        rejected.reserve(requests.size());
++        for (auto const& entry : requests) rejected.push_back(entry.mClientRequestId.get().mRawId);
++        container::sendRequestResult(*player, rejected, container::proto::ItemStackNetResult::Error);
++        return;
++    }
++
+     std::vector<std::int32_t> claimed;
+-    for (auto const& request : packet.mRequests.get()) {
++    for (auto const& request : requests) {
+ 
+         RequestCollector     collector;
+         TradeActionCollector trade;
+@@ -290,16 +305,11 @@ LL_TYPE_INSTANCE_HOOK(
+         origin(source, packet);
+         return;
+     }
+-    origin(source, packet);
+-
+-    if (packet.mItemStackRequest == nullptr)
+-        return;
+-
+-    auto* player = findPlayerByNetworkId(source);
+-    if (player == nullptr)
+-        return;
+-    if (!playerHasInteraction(*player))
++    auto* player = packet.mItemStackRequest != nullptr ? findPlayerByNetworkId(source, packet.mSenderSubId) : nullptr;
++    if (player == nullptr || !playerHasInteraction(*player)) {
++        origin(source, packet);
+         return;
++    }
+ 
+     RequestCollector     collector;
+     TradeActionCollector trade;
+@@ -310,11 +320,14 @@ LL_TYPE_INSTANCE_HOOK(
+             std::visit(trade, data);
+         }
+     }
+-    if (ContainerMenuManager::getInstance().handleInteractiveRequest(
+-            player->getRealName(),
+-            collector.slots,
+-            collector.amount)) {
+-
++    auto& menus = ContainerMenuManager::getInstance();
++    if (menus.isPreviewRequest(*player, collector.slots)) {
++        container::sendRequestResult(
++            *player, {packet.mItemStackRequest->mClientRequestId.get().mRawId}, container::proto::ItemStackNetResult::Error);
++        return;
++    }
++    origin(source, packet);
++    if (menus.handleInteractiveRequest(player->getRealName(), collector.slots, collector.amount)) {
+         container::sendRequestSuccess(*player, {packet.mItemStackRequest->mClientRequestId.get().mRawId});
+         return;
+     }
+@@ -361,11 +374,11 @@ LL_TYPE_INSTANCE_HOOK(
+     }
+     origin(source, packet);
+ 
+-    auto* player = findPlayerByNetworkId(source);
++    auto* player = findPlayerByNetworkId(source, packet.mSenderSubId);
+     if (player == nullptr)
+         return;
+     auto const containerId = static_cast<int>(packet.mContainerId);
+-    if (ContainerMenuManager::getInstance().handleContainerClose(player->getRealName(), containerId)) {
++    if (ContainerMenuManager::getInstance().handleContainerClose(*player, containerId)) {
+         return;
+     }
+     auto& trade = TradeMenuManager::getInstance();
+diff --git a/xmake.lua b/xmake.lua
+index 7bc93ca..022df2d 100644
+--- a/xmake.lua
++++ b/xmake.lua
+@@ -118,7 +118,7 @@ local function find_local_repo()
+     end
+     -- 只认带 26.60.0 登记的那份, 别捡到旧缓存
+     for _, p in ipairs(candidates) do
+-        if os.exists(path.join(p, "packages", "l", "levilamina", "versions", "26_60_0.lua")) then
++        if os.isfile(path.join(p, "packages", "l", "levilamina", "xmake.lua")) then
+             return p
+         end
+     end
+@@ -126,9 +126,9 @@ local function find_local_repo()
+ end
+ local local_repo = find_local_repo()
+ if local_repo then
+-    add_repositories("liteldev-repo " .. local_repo)
++    add_repositories("levimc-repo " .. local_repo)
+ else
+-    add_repositories("liteldev-repo https://github.com/LiteLDev/xmake-repo.git")
++    add_repositories("levimc-repo https://github.com/LiteLDev/xmake-repo.git")
+ end
+ 
+ -- 插件统一用 clang-cl（与 LeviLamina 本体一致；缓存里的依赖包也是这套工具链）
+@@ -153,13 +153,14 @@ end
+ 
+ -- 与服务端(26.60 / BDS 1.26.60.6)匹配的 levilamina 版本（bedrockdata v26.60.6-server.1）
+ if is_config("target_type", "server") then
+-    add_requires("levilamina 26.60.0", {configs = {target_type = "server"}})
++    add_requires("levilamina 26.60.10", {configs = {target_type = "server"}})
+ else
+     add_requires("levilamina 26.60.0", {configs = {target_type = "client"}})
+ end
+ 
+ add_requires("levibuildscript")
+ add_requires("magic_enum v0.9.7")
++add_requires("nlohmann_json v3.12.0")
+ 
+ if not has_config("vs_runtime") then
+     set_runtimes("MD")
+@@ -226,7 +227,7 @@ target("HologramLib")
+     set_languages("c++23")
+ 
+     -- 协议前置（EndstoneMC/bedrock-protocol，生成式 codec，唯一协议依赖）
+-    local bp_install = path.join(os.projectdir(), "..", "..", ".llsdk", "endstone-proto", "install")
++    local bp_install = protocol_install_dir()
+     add_sysincludedirs(path.join(bp_install, "include"))
+     add_linkdirs(path.join(bp_install, "lib"))
+     add_links("bedrock_protocol")
+@@ -303,7 +304,7 @@ target("holo_core")
+     add_headerfiles("core/**.h")
+ 
+     -- 协议前置（EndstoneMC/bedrock-protocol，生成式 codec，唯一协议依赖）
+-    local bp_install = path.join(os.projectdir(), "..", "..", ".llsdk", "endstone-proto", "install")
++    local bp_install = protocol_install_dir()
+     add_sysincludedirs(path.join(bp_install, "include"))
+     add_linkdirs(path.join(bp_install, "lib"))
+     add_links("bedrock_protocol")

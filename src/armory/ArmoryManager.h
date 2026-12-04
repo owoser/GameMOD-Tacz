@@ -38,8 +38,14 @@ public:
     [[nodiscard]] std::optional<ArmoryItem>
     findItemByTaczEntityId(ArmoryCategory cat, std::string const& taczId) const;
     [[nodiscard]] std::vector<ArmoryItem>   getEnabledItems(ArmoryCategory cat) const;
-    [[nodiscard]] std::vector<ArmoryItem>
-    getAttachmentsForSlot(AttachmentSlot slot, std::string const& baseWeaponId = "") const;
+    // trustedTemplateB64 must come from an administrator-controlled preset, not a player-owned baked stack.
+    [[nodiscard]] std::vector<ArmoryItem> getAttachmentsForSlot(
+        AttachmentSlot slot, std::string const& baseWeaponId = "", std::string const& trustedTemplateB64 = ""
+    ) const;
+    [[nodiscard]] bool refitCapabilityAvailable(std::string& outReason) const;
+    [[nodiscard]] std::string trustedGunTemplateForLoadout(
+        PlayerCustomLoadout const& loadout, bool primary
+    ) const;
 
     [[nodiscard]] std::vector<PresetKit>   getAllKits() const;
     [[nodiscard]] std::vector<PresetKit>   getEnabledKits() const;
@@ -60,6 +66,7 @@ public:
     );
 
     bool removeItem(std::string const& id, std::string& outError);
+    bool setWeaponUnlockPrice(std::string const& id, int price, std::string& outError);
 
     int importChestToArmory(
         Level&                        level,
@@ -68,6 +75,14 @@ public:
         std::optional<AttachmentSlot> defaultSlot,
         std::vector<std::string>&     outImportedIds,
         std::string&                  outError
+    );
+
+    bool createOrUpdateKitFromHand(
+        Player const&      op,
+        std::string const& kitId,
+        std::string const& displayName,
+        bool               isDefault,
+        std::string&       outError
     );
 
     bool createOrUpdateKitFromInventory(

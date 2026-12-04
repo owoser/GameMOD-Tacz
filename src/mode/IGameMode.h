@@ -1,9 +1,9 @@
 #pragma once
 
+#include "mode/SpawnSelector.h"
 #include "room/RoomTypes.h"
 
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -12,8 +12,22 @@
 namespace gamemod_tacz {
 
 struct MatchOutcome {
-    TeamId      winner = TeamId::None; // None = draw
+    TeamId      winner = TeamId::None;
     std::string reason;
+    std::string winnerUuid{}; // Both winner fields empty means a draw if completed.
+    bool        completed = true;
+};
+
+struct ModeHudInfo {
+    int                      soloScore = 0;
+    int                      soloLeaderScore = 0;
+    int                      soloRank = 0;
+    std::string              soloLeaderName;
+    std::string              winnerName;
+    std::vector<std::string> detailLines;
+    std::string              bossText;
+    float                    bossProgress = -1.0f;
+    bool                     aborted = false;
 };
 
 struct MvpSummary {
@@ -52,7 +66,8 @@ public:
         RoomConfig const&            cfg,
         TeamId                       team,
         std::vector<Location> const& aliveEnemies,
-        uint64_t                     currentTick
+        uint64_t                     currentTick,
+        std::span<SpawnExposure const> exposure = {}
     ) = 0;
 
     [[nodiscard]] virtual int   getTeamScore(TeamId team) const noexcept                            = 0;
@@ -60,6 +75,8 @@ public:
     [[nodiscard]] virtual MvpSummary computeMvp(std::unordered_map<std::string, RoomPlayer> const& players) const = 0;
 };
 
-[[nodiscard]] std::unique_ptr<IGameMode> createGameMode(GameModeType type);
+// Mode-independent combat stats and MVP; score and round semantics stay mode-specific.
+void recordKillStats(RoomPlayer* killer, RoomPlayer& victim, std::vector<RoomPlayer*> const& assisters, bool headshot);
+[[nodiscard]] MvpSummary computeMatchMvp(std::unordered_map<std::string, RoomPlayer> const& players);
 
 } // namespace gamemod_tacz

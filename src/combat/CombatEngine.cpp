@@ -1,7 +1,10 @@
 #include "combat/CombatEngine.h"
 
+#include "armory/GunsmithSandbox.h"
 #include "combat/ArenaProtector.h"
+#include "core/Logger.h"
 #include "integration/TaczAdapter.h"
+#include "integration/TaczCombatPolicy.h"
 #include "room/RoomManager.h"
 #include "storage/PlayerSnapshotStore.h"
 
@@ -15,9 +18,12 @@
 #include "ll/api/event/player/PlayerSprintEvent.h"
 #include "ll/api/event/player/PlayerSwingEvent.h"
 #include "ll/api/event/player/PlayerUseItemEvent.h"
+#include "mc/legacy/ActorRuntimeID.h"
 #include "mc/legacy/ActorUniqueID.h"
 #include "mc/platform/UUID.h"
+#include "mc/server/commands/CommandUtils.h"
 #include "mc/world/actor/Actor.h"
+#include "mc/world/actor/ActorDefinitionIdentifier.h"
 #include "mc/world/actor/ActorDamageSource.h"
 #include "mc/world/actor/ActorHurtResult.h"
 #include "mc/world/actor/HurtParameters.h"
@@ -29,8 +35,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <deque>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -70,10 +79,7 @@ struct Participant {
     Room*             room   = nullptr;
     RoomPlayer const* member = nullptr;
 
-    [[nodiscard]] bool canFight() const {
-        return room && room->state() == RoomState::InGame && member && member->alive && !member->inGunsmithSandbox
-            && member->team != TeamId::Spectator;
-    }
+    [[nodiscard]] bool canFight() const { return room && member && room->canPlayerFight(*member); }
 };
 
 Participant findParticipant(RoomManager& rooms, Player const* player) {
@@ -82,6 +88,94 @@ Participant findParticipant(RoomManager& rooms, Player const* player) {
     auto* room   = rooms.findPlayerRoom(uuid);
     auto* member = room ? room->findPlayer(uuid) : nullptr;
     return {std::move(uuid), room, member};
+}
+
+// Stock TaCZ 1.2.0-beta.1 creates its server projectile via the exported
+// CommandUtils::spawnEntityAt, then carries that exact actor in child damage.
+// Capture before impact so a weapon switch or new round cannot reattribute it.
+struct ShotStamp {
+    std::uint64_t serial;
+    std::uint64_t runtimeId;
+    std::uint64_t tick;
+    std::uint64_t epoch;
+    std::uint64_t membership;
+    std::uint64_t spawnedAtTick;
+    std::string ownerUuid;
+    std::string roomId;
+    std::string weaponName;
+    TaczAdapter::AmmoReward ammoReward;
+};
+
+constexpr std::size_t kMaxTrackedShots = 32768;
+constexpr std::uint64_t kShotRetentionTicks = 20 * 600;
+std::unordered_map<std::int64_t, ShotStamp> shots;
+std::deque<std::pair<std::int64_t, std::uint64_t>> shotOrder;
+std::uint64_t nextShotSerial = 0;
+
+bool rememberShot(Actor const& bullet, Player const& player) {
+    auto& manager = RoomManager::getInstance();
+    auto const shooter = findParticipant(manager, &player);
+    if (!shooter.canFight() || !shooter.room->combatEpoch()) return false;
+    auto const tick = manager.currentTick();
+    while (!shotOrder.empty()) {
+        auto const [oldId, oldSerial] = shotOrder.front();
+        auto const entry = shots.find(oldId);
+        bool const obsolete = entry == shots.end() || entry->second.serial != oldSerial;
+        if (!obsolete && shotOrder.size() < kMaxTrackedShots && tick >= entry->second.tick
+            && tick - entry->second.tick <= kShotRetentionTicks) break;
+        if (!obsolete) shots.erase(entry);
+        shotOrder.pop_front();
+    }
+    auto const serial = ++nextShotSerial;
+    auto const id = bullet.getOrCreateUniqueID().rawID;
+    shots.insert_or_assign(id, ShotStamp{
+        serial, bullet.getRuntimeID().rawID, tick, shooter.room->combatEpoch(),
+        shooter.member->membershipGeneration, shooter.member->spawnedAtTick, shooter.uuid,
+        shooter.room->config().id, TaczAdapter::resolveWeaponDisplayName(player),
+        shooter.room->config().rules.bonusMagOnKill ? TaczAdapter::resolveMagazineReward(player) : TaczAdapter::AmmoReward{},
+    });
+    shotOrder.emplace_back(id, serial);
+    shooter.room->markPlayerActive(shooter.uuid, tick);
+    shooter.room->clearSpawnProtection(shooter.uuid);
+    return true;
+}
+
+ShotStamp const* findShot(Actor const& bullet) {
+    auto const it = shots.find(bullet.getOrCreateUniqueID().rawID);
+    return it != shots.end() && it->second.runtimeId == bullet.getRuntimeID().rawID ? &it->second : nullptr;
+}
+
+bool hitHasRoomProvenance(ShotStamp const* stamp, Participant const& shooter,
+                          Participant const& target, std::uint64_t tick) {
+    return stamp && shooter.canFight() && target.canFight() && shooter.room == target.room
+        && stamp->ownerUuid == shooter.uuid && stamp->roomId == shooter.room->config().id
+        && stamp->epoch == shooter.room->combatEpoch() && stamp->membership == shooter.member->membershipGeneration
+        && stamp->spawnedAtTick == shooter.member->spawnedAtTick && tick >= stamp->tick
+        && tick - stamp->tick <= kShotRetentionTicks;
+}
+
+bool denyProtectedPlayer(Player const* player) {
+    if (!player) return false;
+    auto const state = ArenaProtector::getInstance().playerState(*player);
+    return state.inGunsmith || state.inSetup || (state.inProtectedLobby && !state.inRoom);
+}
+
+LL_STATIC_HOOK(
+    TaczProjectileSpawnHook,
+    ll::memory::HookPriority::Normal,
+    &CommandUtils::spawnEntityAt,
+    Actor*,
+    BlockSource& region,
+    Vec3 const& pos,
+    ActorDefinitionIdentifier const& type,
+    ActorUniqueID& id,
+    Actor* summoner
+) {
+    auto* actor = origin(region, pos, type, id, summoner);
+    if (actor && actor->getTypeName() == "tacz:bullet" && !TaczCombatPolicy::getInstance().hasProvider()) {
+        if (auto* player = asPlayer(summoner)) (void)rememberShot(*actor, *player);
+    }
+    return actor;
 }
 
 void markActivity(Player const& player) {
@@ -110,6 +204,24 @@ bool interceptHurt(Actor& actor, ActorDamageSource const& source, float damage) 
     bool const  entitySource = childSource || (source.*&ActorDamageSource::isEntitySource)();
     auto*       attacker     = entitySource ? resolveAttacker(level, source, childSource) : nullptr;
     auto const  aggressor    = findParticipant(rooms, attacker);
+    if (denyProtectedPlayer(victim) || denyProtectedPlayer(attacker)) return true;
+
+    auto* projectile = childSource ? findActor(level, (source.*&ActorDamageSource::getDamagingEntityUniqueID)()) : nullptr;
+    std::string shotWeapon;
+    TaczAdapter::AmmoReward ammoReward;
+    bool headshot = false;
+    if (projectile && projectile->getTypeName() == "tacz:bullet") {
+        auto const* stamp = findShot(*projectile);
+        if (stamp || aggressor.room || defender.room) {
+            if (!hitHasRoomProvenance(stamp, aggressor, defender, tick)) return true;
+            shotWeapon = stamp->weaponName;
+            ammoReward = stamp->ammoReward;
+            headshot = TaczCombatPolicy::getInstance().wasHeadshot(*projectile, actor);
+        }
+    } else if (childSource && defender.room && defender.room->config().mode == GameModeType::SearchAndDestroy) {
+        // No reliable launch provenance for foreign projectiles across S&D rounds.
+        return true;
+    }
 
     if (!defender.room && !aggressor.room) return false;
 
@@ -146,9 +258,10 @@ bool interceptHurt(Actor& actor, ActorDamageSource const& source, float damage) 
         level,
         *victim,
         killer,
-        false,
-        killer ? TaczAdapter::resolveWeaponDisplayName(*killer) : std::string{},
-        tick
+        headshot,
+        !shotWeapon.empty() ? shotWeapon : (killer ? TaczAdapter::resolveWeaponDisplayName(*killer) : std::string{}),
+        tick,
+        &ammoReward
     );
     return true;
 }
@@ -201,10 +314,64 @@ void onNativeDeath(ll::event::PlayerDieEvent& event) {
 
 } // namespace
 
+combat_abi::Decision CombatEngine::authorizeNativeEffect(combat_abi::Request const& req) noexcept {
+    using combat_abi::Action;
+    using combat_abi::Decision;
+    try {
+        if (req.size != sizeof(req) || req.roomShot > 1 || !req.bullet
+            || !std::isfinite(req.x) || !std::isfinite(req.y) || !std::isfinite(req.z)) return Decision::Deny;
+        auto const& bullet = *static_cast<Actor const*>(req.bullet);
+        if (bullet.getDimensionId() != req.dimension || bullet.getTypeName() != "tacz:bullet") return Decision::Deny;
+        auto const* player = static_cast<Player const*>(req.shooter);
+        if (denyProtectedPlayer(player) || (player && GunsmithSandbox::isTemporaryItem(player->getSelectedItem()))) {
+            return Decision::Deny;
+        }
+        auto& manager = RoomManager::getInstance();
+        auto const source = findParticipant(manager, player);
+        auto const tick = manager.currentTick();
+        if (req.action == Action::Emit) {
+            if (!player || req.target || req.roomShot || player->getDimensionId() != req.dimension) return Decision::Deny;
+            if (!source.room) return Decision::Allow;
+            return rememberShot(bullet, *player) ? Decision::RoomShot : Decision::Deny;
+        }
+        auto const* stamp = findShot(bullet);
+        bool const managed = req.roomShot || stamp || source.room;
+        switch (req.action) {
+        case Action::Entity: {
+            auto const* target = static_cast<Actor const*>(req.target);
+            if (!target || target->getDimensionId() != req.dimension) return Decision::Deny;
+            auto const* victim = target->isPlayer() ? static_cast<Player const*>(target) : nullptr;
+            if (denyProtectedPlayer(victim)) return Decision::Deny;
+            auto const defender = findParticipant(manager, victim);
+            if (!managed && !defender.room) return Decision::Allow;
+            if (!req.roomShot || !player || player->getDimensionId() != req.dimension
+                || !hitHasRoomProvenance(stamp, source, defender, tick)) return Decision::Deny;
+            if (tick < defender.member->spawnProtectUntilTick) return Decision::Deny;
+            if (source.uuid != defender.uuid && isTeamMode(source.room->config().mode)
+                && !source.room->config().rules.friendlyFire && source.member->team == defender.member->team) {
+                return Decision::Deny;
+            }
+            return Decision::Allow;
+        }
+        case Action::Block:
+            return managed || manager.isPointInAnyProtectedArea(req.dimension, req.x, req.y, req.z)
+                ? Decision::Deny : Decision::Allow;
+        case Action::BlastTerrain:
+            return managed || manager.blastMayReachProtectedArea(req.dimension, req.x, req.y, req.z, req.radius)
+                ? Decision::Deny : Decision::Allow;
+        default:
+            return Decision::Deny;
+        }
+    } catch (...) {
+        return Decision::Deny;
+    }
+}
+
 struct CombatEngine::Impl {
     std::vector<ll::event::ListenerPtr> listeners;
     bool playerHurtHookInstalled = false;
     bool actorHurtHookInstalled  = false;
+    bool projectileHookInstalled = false;
 };
 
 CombatEngine& CombatEngine::getInstance() {
@@ -230,6 +397,7 @@ void CombatEngine::enable() {
         };
         install.operator()<ArenaPlayerHurtHook>(mImpl->playerHurtHookInstalled, "Player::_hurt");
         install.operator()<ArenaActorHurtHook>(mImpl->actorHurtHookInstalled, "Actor::hurt");
+        install.operator()<TaczProjectileSpawnHook>(mImpl->projectileHookInstalled, "CommandUtils::spawnEntityAt");
         auto activity = [](auto& event) { markActivity(event.self()); };
         auto listen   = [&]<class Event>(auto&& callback) {
             auto listener = bus.emplaceListener<Event>(std::forward<decltype(callback)>(callback));
@@ -258,6 +426,9 @@ void CombatEngine::disable() {
         }
         mImpl->listeners.clear();
     }
+    if (mImpl->projectileHookInstalled && TaczProjectileSpawnHook::unhook()) mImpl->projectileHookInstalled = false;
+    shots.clear();
+    shotOrder.clear();
     if (mImpl->actorHurtHookInstalled && ArenaActorHurtHook::unhook()) mImpl->actorHurtHookInstalled = false;
     if (mImpl->playerHurtHookInstalled && ArenaPlayerHurtHook::unhook()) mImpl->playerHurtHookInstalled = false;
 }

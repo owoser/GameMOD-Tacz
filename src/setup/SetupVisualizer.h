@@ -3,17 +3,26 @@
 #include "room/RoomTypes.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 namespace gamemod_tacz {
 
+[[nodiscard]] std::string_view pointRoleLabel(PointRole role) noexcept;
+
 class SetupVisualizer {
 public:
     static SetupVisualizer& getInstance();
 
-    void refresh(std::string const& opUuid, std::string const& opName, RoomConfig const& draft);
+    void refresh(
+        std::string const& opUuid,
+        std::string const& opName,
+        RoomConfig const& draft,
+        std::optional<Location> const& pendingBoundsCorner
+    );
     void clear(std::string const& opUuid);
     void clearAll();
 

@@ -127,6 +127,7 @@ void to_json(nlohmann::json& j, TaczConfig const& cfg) {
     j = nlohmann::json{
         {"blockExplosiveTerrainDamage", cfg.blockExplosiveTerrainDamage},
         {"blockBulletGlassBreak",       cfg.blockBulletGlassBreak      },
+        {"provideSpareAmmoInBoxes",     cfg.provideSpareAmmoInBoxes    },
         {"defaultAmmoBoxLevel",         cfg.defaultAmmoBoxLevel        },
         {"gunItemId",                   cfg.gunItemId                  },
         {"attachmentItemId",            cfg.attachmentItemId           },
@@ -142,7 +143,9 @@ void from_json(nlohmann::json const& j, TaczConfig& cfg) {
     }
     detail::jsonReadValue(j, "blockExplosiveTerrainDamage", cfg.blockExplosiveTerrainDamage);
     detail::jsonReadValue(j, "blockBulletGlassBreak", cfg.blockBulletGlassBreak);
+    detail::jsonReadValue(j, "provideSpareAmmoInBoxes", cfg.provideSpareAmmoInBoxes);
     detail::jsonReadValue(j, "defaultAmmoBoxLevel", cfg.defaultAmmoBoxLevel);
+    cfg.defaultAmmoBoxLevel = std::clamp(cfg.defaultAmmoBoxLevel, 0, 2);
     detail::jsonReadValue(j, "gunItemId", cfg.gunItemId);
     detail::jsonReadValue(j, "attachmentItemId", cfg.attachmentItemId);
     detail::jsonReadValue(j, "ammoItemId", cfg.ammoItemId);

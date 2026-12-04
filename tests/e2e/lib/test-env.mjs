@@ -1,14 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  getServerPath,
-  listInstances,
-  startServer,
-  stopServer,
-  collectDiagnostics,
-} from './bedd-client.mjs';
+import { collectDiagnostics } from './bedd-client.mjs';
 import { BotSwarm, isBedbooAvailable, stripMcFormatting } from './bot-swarm.mjs';
+import { startRealClientServer } from './real-client.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -17,7 +12,6 @@ export const OUT_DIR = path.join(E2E_ROOT, 'out');
 export const SERVER_NAME = process.env.E2E_SERVER_NAME ?? 'tacz-e2e';
 export const MOD_NAME = 'GameMOD-Tacz';
 export const REQUIRE_GAME_MOD = process.env.E2E_REQUIRE_MOD === '1';
-export const ENABLE_REAL_CLIENT = process.env.E2E_REAL_CLIENT === '1';
 
 export { stripMcFormatting, isBedbooAvailable, collectDiagnostics };
 
@@ -72,12 +66,18 @@ export function parseLoadedMods(llListOutput) {
 }
 
 export async function startE2EServer({ serverName = SERVER_NAME } = {}) {
-  // Ensure clean start in case a previous run exited abnormally
-  stopServer(serverName);
-
-  const serverDir = getServerPath(serverName);
-  const session = await startServer(serverName, { allowFirewallPrompt: true });
-  const llRes = await session.client.command('ll list');
+  const session = await startRealClientServer(serverName);
+  let llRes;
+  let serverDir;
+  try {
+    serverDir = fs.realpathSync(session.serverDir);
+    llRes = await session.client.command('ll list');
+  } catch (error) {
+    try { await session.stop(); } catch (cleanup) {
+      throw new AggregateError([error, cleanup], 'BeDD server preflight and cleanup failed');
+    }
+    throw error;
+  }
   const mods = parseLoadedMods(llRes.text);
   const hasGameMod = mods.some((m) => m.toLowerCase() === MOD_NAME.toLowerCase());
   const hasTacz = mods.some((m) => m.toLowerCase() === 'tacz');
@@ -94,20 +94,11 @@ export async function startE2EServer({ serverName = SERVER_NAME } = {}) {
     createSwarm(overrides = {}) {
       return new BotSwarm({
         host: '127.0.0.1',
-        port: session.info.port,
+        port: session.port,
         ...overrides,
       });
     },
   };
-}
-
-export function hasRealClientInstance() {
-  if (!ENABLE_REAL_CLIENT) return false;
-  try {
-    return listInstances().length > 0;
-  } catch {
-    return false;
-  }
 }
 
 export function writeRoomFixture(serverDir, roomObj) {
