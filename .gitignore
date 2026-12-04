@@ -1,0 +1,29 @@
+# Build & xmake
+/.xmake/
+/build/
+/bin/
+compile_commands.json
+
+# IDE & Editor
+/.vs/
+/.vscode/
+/.idea/
+*.user
+*.suo
+*.sln.docstates
+
+# Node / E2E test artifacts
+node_modules/
+tests/e2e/out/
+tests/e2e/*.png
+tests/e2e/*.jpg
+tests/e2e/*.log
+
+# Runtime / Local data
+*.db
+*.db-shm
+*.db-wal
+*.pdb
+*.tmp
+.DS_Store
+Thumbs.db
