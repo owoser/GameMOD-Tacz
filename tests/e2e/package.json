@@ -1,0 +1,19 @@
+{
+  "name": "gamemod-tacz-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Be.D.D. 0.4.0 + bedboo end-to-end test harness for GameMOD-Tacz",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "deploy": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-mod.ps1",
+    "setup:bedboo": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/setup-bedboo.ps1",
+    "test": "node --test --test-concurrency=1 specs/00-smoke.test.mjs specs/01-room-setup.test.mjs specs/02-state-machine.test.mjs specs/03-ui-loadout.test.mjs specs/04-tdm-combat.test.mjs",
+    "test:smoke": "node --test specs/00-smoke.test.mjs",
+    "test:l1": "node --test --test-concurrency=1 specs/00-smoke.test.mjs specs/01-room-setup.test.mjs specs/02-state-machine.test.mjs",
+    "test:l2": "node --test --test-concurrency=1 specs/03-ui-loadout.test.mjs",
+    "test:l3": "node --test --test-concurrency=1 specs/04-tdm-combat.test.mjs"
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "name": "${modName}",
+  "entry": "${modFile}",
+  "version": "${modVersion}",
+  "type": "native",
+  "platform": "server",
+  "description": "基于 LeviLamina 26.60 + TaCZ-Bedrock + HologramLib 的基岩版枪战竞技小游戏原生插件",
+  "author": "owoser",
+  "dependencies": [
+    {
+      "name": "HologramLib"
+    }
+  ],
+  "optionalDependencies": [
+    {
+      "name": "tacz"
+    }
+  ]
+}

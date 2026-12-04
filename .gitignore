@@ -3,6 +3,7 @@
 /build/
 /bin/
 compile_commands.json
+/.build-*.log
 
 # IDE & Editor
 /.vs/

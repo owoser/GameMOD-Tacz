@@ -1,6 +1,6 @@
 # TaCZ 枪战竞技游戏插件（GameMOD-Tacz）详细技术设计文档
 
-> **文档状态**：v1.1（已对齐模组命名、仓库信息、`MCNAPI` 符号治理与 Be.D.D. 0.4.0 自动化测试）  
+> **文档状态**：v1.1，保留原设计与后续规划；当前测试版的安装、已实现功能和已知限制以 [使用指南](<../README.md>) 为准。
 > **模组名称**：`GameMOD-Tacz`  
 > **GitHub 仓库**：`https://github.com/owoser/GameMOD-Tacz`（Public，含 `README.md`，满足 `LiteLDev/mcapi-requests` 提交前提）  
 > **工作区路径**：`E:\code\LL3\Plugins\Game`  
