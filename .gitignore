@@ -6,6 +6,8 @@ compile_commands.json
 /.build-*.log
 
 # IDE & Editor
+/.dsh/
+/%SystemDrive%/
 /.vs/
 /.vscode/
 /.idea/

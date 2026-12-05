@@ -11,13 +11,9 @@ else
     add_repositories("levimc-repo https://github.com/LiteLDev/xmake-repo.git")
 end
 
-option("ll_version")
-    set_default("26.60.10")
-    set_showmenu(true)
-    set_description("LeviLamina server SDK version")
-option_end()
-
-local llVersion = get_config("ll_version") or "26.60.10"
+-- xmake's declaration scope resolves package dependencies before rule callbacks.
+-- The packer verifies this pin against the release identity in version.json.
+local llVersion = "26.60.13"
 
 add_requires("levilamina " .. llVersion, { configs = { target_type = "server" } })
 add_requires("levibuildscript")
@@ -32,7 +28,14 @@ rule("gamemod.modpacker")
     after_build(function(target)
         import("core.base.json")
         local releaseVersion = json.loadfile(path.join(os.projectdir(), "version.json"))
-        assert(releaseVersion and releaseVersion.version, "Missing version.json")
+        assert(releaseVersion and releaseVersion.leviLaminaVersion == llVersion,
+               "version.json LeviLamina version does not match the SDK pin in xmake.lua")
+        local major, minor, patch = llVersion:match("^(%d+)%.(%d+)%.(%d+)$")
+        local revision = releaseVersion.revision
+        assert(patch and type(revision) == "number" and revision % 1 == 0 and revision >= 1 and revision <= 999,
+               "Invalid LeviLamina version or release revision")
+        assert(releaseVersion.version == string.format("%s.%s.%d", major, minor, tonumber(patch) * 1000 + revision),
+               "version must match the LeviLamina SDK pin and revision")
         local variables = {
             modName    = "GameMOD-Tacz",
             modFile    = "GameMOD-Tacz.dll",

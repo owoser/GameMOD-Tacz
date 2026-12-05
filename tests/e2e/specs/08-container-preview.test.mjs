@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { after, it } from 'node:test';
@@ -12,6 +12,12 @@ import {
 const enabled = process.env.E2E_CONTAINER_PREVIEW === '1';
 const gunItem = 'tacz:modern_kinetic_gun';
 const gunId = 'tacz:ak47';
+const officialHolo = '54682669511ff265eda0e03a9e271b77582b883e64f00cbe5a99f84a1aa49269';
+
+function previewItems(packet) {
+  const nbt = packet.nbt?.value ?? packet.nbt;
+  return nbt?.Items?.value?.value ?? [];
+}
 // Reserve this open-air site in the disposable Overworld. All coordinates are in one chunk,
 // and the viewer is beyond vanilla chest reach. Keep this separate from other suites' ranges.
 const chest = { x: 438, y: 300, z: 438 };
@@ -126,7 +132,7 @@ after(async () => {
   if (errors.length) throw new AggregateError(errors, 'container preview E2E cleanup failed');
 }, { timeout: 120000 });
 
-it('08-container-preview: chest-captured kit previews the real TaCZ stack without moving stock', {
+it('08-container-preview: official HologramLib shows an AK-47 summary without moving stock', {
   skip: enabled ? false : 'Set E2E_CONTAINER_PREVIEW=1 with a stopped disposable BDS and real BeDD client clone',
   timeout: 420000,
 }, async () => {
@@ -137,6 +143,8 @@ it('08-container-preview: chest-captured kit previews the real TaCZ stack withou
   const bds = server.client;
   const mods = (await command(bds, 'll list')).toLowerCase();
   for (const mod of ['gamemod-tacz', 'tacz', 'hologramlib']) assert.ok(mods.includes(mod), `BDS must load ${mod}`);
+  const holoDll = await fs.readFile(path.join(server.serverDir, 'mods', 'HologramLib', 'HologramLib.dll'));
+  assert.equal(createHash('sha256').update(holoDll).digest('hex'), officialHolo, 'load the official v26.60.8 DLL, not the GameMOD replacement');
   const config = JSON.parse(await fs.readFile(path.join(server.serverDir, 'mods', 'GameMOD-Tacz', 'config', 'config.json'), 'utf8'));
   assert.notEqual(config.hologramLib?.enableContainerPreview, false, 'enable the HologramLib container preview');
   assert.notEqual(config.ui?.allowPlayerSwitchStyle, false, 'enable the GameMOD form preference command');
@@ -260,13 +268,17 @@ it('08-container-preview: chest-captured kit previews the real TaCZ stack withou
   const signals = [];
   const raw = observer.bot._client;
   const onOpen = (pkt) => signals.push(`open:${pkt.window_id}:${pkt.window_type}`);
-  const onContent = (pkt) => signals.push(`content:${pkt.window_id}:${pkt.input?.length ?? pkt.items?.length ?? '?'}`);
+  const display = [];
+  const onDisplay = (pkt) => {
+    const items = previewItems(pkt);
+    if (items.length > 0) display.push({ pos: pkt.position, items });
+  };
   const onText = (pkt) => {
     if (typeof pkt.message === 'string' && (pkt.message.includes('预览') || pkt.message.includes('HologramLib')))
       signals.push(stripMcFormatting(pkt.message));
   };
   raw.on('container_open', onOpen);
-  raw.on('inventory_content', onContent);
+  raw.on('block_entity_data', onDisplay);
   raw.on('text', onText);
   let preview;
   let lastScreen;
@@ -285,20 +297,24 @@ it('08-container-preview: chest-captured kit previews the real TaCZ stack withou
     throw new Error(`Preview packets ${JSON.stringify(signals.slice(-20))}; latest native UI ${JSON.stringify(lastScreen)}`, { cause: error });
   } finally {
     raw.off('container_open', onOpen);
-    raw.off('inventory_content', onContent);
+    raw.off('block_entity_data', onDisplay);
     raw.off('text', onText);
   }
-  const shown = await until(() => gun(observer.bot, preview.slots[0]), 'incoming preview inventory_content contains a native TaCZ AK-47');
-  assert.deepEqual(stack(shown), expected, 'preview preserves real item type, count and full NBT (not a gun-shaped placeholder)');
+  const shown = display.find(({ pos }) => sameBlock(pos, preview.bedrock?.coordinates))?.items;
+  assert.ok(shown, 'official virtual chest publishes display-only entries in BlockActorData');
+  assert.equal(shown.length, 1, 'the single source stack appears as a single preview entry');
+  const previewText = JSON.stringify(shown);
+  assert.match(previewText, /minecraft:crossbow/);
+  assert.match(previewText, /tacz:ak47/);
+  assert.doesNotMatch(previewText, /GunCurrentAmmoCount|HasBulletInBarrel/);
   assert.equal(observer.bot.currentWindow, preview, 'the native preview window is still current');
-  assert.equal(preview.containerItems().length, 1, 'preview presents only the source stock');
   assert.deepEqual(inventory(observer.bot), original, 'the preview did not grant or move any viewer inventory');
   await client.call('key', { key: 'ESC' });
   await waitForGameplay(client);
   assert.deepEqual(inventory(observer.bot), original, 'viewer inventory stays unchanged when preview closes');
 
-  // Public IContainerPreview is documented as read-only. This verifies the view/close path
-  // and the untouched stock, not the outcome of an attempted extraction.
+  // The official noninteractive IContainerMenu never opens the source chest for the viewer.
+  // Verify the view/close path and unchanged source stock using the admin's real chest.
   const stock = await nativeChest();
   assert.equal(stock.containerItems().length, 1);
   assert.deepEqual(stack(await until(() => gun(source.bot, stock.slots[0]), 'stock gun remains in the vanilla chest')), expected);

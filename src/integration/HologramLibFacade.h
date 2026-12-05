@@ -39,7 +39,6 @@ public:
 
     // Safe raw interface accessors (nullptr when unavailable or ABI is too old)
     [[nodiscard]] hologramlib::IContainerMenu*     containerMenus() const noexcept;
-    [[nodiscard]] hologramlib::IContainerPreview*  containerPreview() const noexcept;
     [[nodiscard]] hologramlib::IPlayerSensing*     playerSensing() const noexcept;
     [[nodiscard]] hologramlib::ISidebar*           sidebar() const noexcept;
     [[nodiscard]] hologramlib::IBossBar*           bossBars() const noexcept;

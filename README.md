@@ -4,16 +4,17 @@
 
 ## 安装与更新
 
-- 基准环境：**BDS 1.26.60.6、LeviLamina 26.60.13、[HologramLib](https://ieckseyr.github.io/HologramLib/abi/levilamina/) 26.60.8、[TaCZ-Bedrock](https://github.com/MRUIAW/TACZ-Bedrock) 1.2.0-beta.1、UtilityRenderDistanceExpansion 1.1.0**；客户端为基岩版 1.26.60.05。不要假定不同的 `26.60.*` 补丁可以混搭。
-- 到 [GitHub Releases](https://github.com/owoser/GameMOD-Tacz/releases) 下载对应版本。关服后把解压的整个 `GameMOD-Tacz` 目录放到服务端 `mods/`；更新前备份世界和插件的 `config/`、`data/`，不要用新文件覆盖现有数据。重启后执行 `ll list`、`/game list` 检查。不要热卸载 DLL；更换 TaCZ 或 GameMOD 后完整重启服务器，客户端也退出重进。
-- 普通 TaCZ 能用于菜单配装及游戏规则；原生 3D 改枪、TaCZ 原生爆头归因及命中前防护需要[匹配的兼容版 TaCZ 服务端和客户端](<compat/tacz/README.md>)。完整保留枪械 NBT 的只读实物预览需要 [HologramLib 兼容版](<compat/hologramlib/README.md>)（仅替换服务端 DLL，保留原 manifest）。仅打开配置不能让普通前置提供这些能力。生产地图仍建议关闭 TaCZ 自身的碎玻璃、爆炸破坏与点燃选项，并先在测试地图验收。
-- 如果反复重连时 LeviLamina 提示客户端缺少自定义数据包，彻底退出客户端再重连。房间或沙盒的背包快照会保留到恢复完成。
-- TaCZ 默认枪包和部分内置素材适用非商业、禁止演绎许可；商用服务器请先确认素材授权。插件兼容补丁的许可不替代枪包或地图的许可。
+- 当前源码的目标组合：**BDS 1.26.60.6、[LeviLamina 26.60.13](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.13)、官方 [HologramLib 26.60.8](https://ieckseyr.github.io/HologramLib/abi/levilamina/)、官方 [TaCZ-Bedrock 1.2.0-beta.1](https://github.com/MRUIAW/TACZ-Bedrock)、UtilityRenderDistanceExpansion 1.1.0**；Windows 客户端为基岩版 1.26.60.05。不要混搭 `26.60.*` 补丁版本；本次不升级 TaCZ beta.2。目标组合不代表已验收，实测范围见[验收记录](<docs/VERIFICATION.md>)。
+- 已发布的版本请到 [GitHub Releases](https://github.com/owoser/GameMOD-Tacz/releases) 下载并遵循该版本的安装说明。切换到当前源码的目标组合时，如果旧安装使用了定制 HologramLib 或 TaCZ DLL，请在停服且退出客户端后恢复各端对应的官方版本。将 `GameMOD-Tacz` 目录放到服务端 `mods/`；更新前备份世界和插件的 `config/`、`data/`，不要用新文件覆盖现有数据。不要热卸载 DLL；服务端和客户端完整重启后，执行 `ll list`、`/game list` 检查。
+- 官方 TaCZ beta.1 用于菜单配装及游戏规则。原生 3D 改枪沙盒、TaCZ 权威爆头归因和命中前副作用拦截是历史配对补丁的能力，官方版不能靠配置开启。生产地图仍建议关闭 TaCZ 自身的碎玻璃、爆炸破坏与点燃选项，并先在测试地图验收。
+- 只读套装预览使用官方 HologramLib，无需额外 DLL。它用原版替代图标和文字显示 TaCZ 装备的名称或 ID、数量及可识别的配件摘要，不能存取物品，不改动源箱或玩家背包。它不是 TaCZ 原生持枪模型预览，也不传输完整物品 NBT。
+- 如果反复重连时 LeviLamina 提示客户端缺少自定义数据包，彻底退出客户端再重连。背包快照会保留到恢复完成。
+- TaCZ 默认枪包和部分内置素材适用非商业、禁止演绎许可；商用服务器请先确认枪包、地图和其他素材各自的授权。
 
 ## 管理员：开第一间房
 
 1. 站在全局大厅安全位置，执行 `/game setlobby`。正常退房、结算以及房间断线恢复都回这里。
-2. 在房间外用管理员背包准备可用的枪、弹药和装备，清掉不打算配发的物品后执行 `/game kit create default 默认套装 --from inv --default`。也可对准装备箱用 `--from chest`，以绑定只读实物预览箱；只取手持物品则用 `--from hand`。没有可用套装时，不会让未选装备的玩家空手开局。
+2. 在房间外用管理员背包准备可用的枪、弹药和装备，清掉不打算配发的物品后执行 `/game kit create default 默认套装 --from inv --default`。也可对准装备箱用 `--from chest`，绑定模板箱供只读预览；只取手持物品则用 `--from hand`。没有可用套装时，不会让未选装备的玩家空手开局。
 3. 执行 `/game new td 攻坚训练场 16 2 10 120`。依次是人数上限、最小开局人数、开局倒计时、达到开局门槛后等待准备的时限。两个时间均为秒；双队模式的人数上限必须为偶数。
 4. 手持木棍，依次右键选**集结区、红队出生点、蓝队出生点**。红蓝染料追加出生点，潜行右键删除附近点位；木斧两次右键框选同维度的战场边界；信标重设集结区；屏障撤销；绿宝石打开规则表单。所有点位记录维度和朝向。检查出生点可站立，房间和全局大厅隔开，尽量用围栏工具为整张地图划定保护区。
 5. 执行 `/game save` 保存，也可用规则表单保存。`/game edit 攻坚训练场` 重新编辑，`/game cancel` 放弃，`/game remove 攻坚训练场` 删除。编辑会清退该房间的玩家，建议空房维护。
@@ -48,8 +49,7 @@
 - `/game loadout` 打开配装中心。可以从裸枪配件装起，也可从可改装成品或管理员套装开始，最多保存五套方案。装备该方案后，能从枪包验证弹种和容量的枪会收到正确备弹，不覆盖套装物品。备弹默认散装；管理员可在配置中启用 `tacz.provideSpareAmmoInBoxes`，用 `tacz.defaultAmmoBoxLevel` 指定箱级（`0`、`1`、`2`）。已在战斗中时，复活期可用指南针切换下次出战配装。
 - `/game points` 查询终身击杀点余额，`/game unlock <武器ID>` 解锁军械库武器。只有正式结束的比赛中的敌方击杀才能增加点数，同一把已解锁的武器不会重复收费。
 - `/game ui auto|chest|form` 切换菜单。自动模式桌面优先箱子、移动端或主机优先表单；这不表示移动端、主机端已经能加载 TaCZ 原生模组。
-- 已部署兼容版且管理员启用 3D 功能时，可从自定义方案进入原生改枪，或执行 `/game gunsmith enter <方案号> primary`（副武器用 `secondary`）。仅可在受保护全局大厅或房间准备阶段进入。用 TaCZ 的改枪键（默认 `Z`）打开，用 `/game gunsmith save` 保存或 `/game gunsmith cancel` 放弃。沙盒只发放临时枪械和白名单配件，不发实弹；涉及弹药数量的扩容弹匣改造使用配装菜单。
-- 插件在清包前写 SQLite 快照；正常离房、退出编辑、销毁沙盒及重连按对应场景恢复。背包、护甲、副手和基础状态会恢复；不承诺完整复原药水效果或经验条小数进度。恢复失败时请保留数据库、世界和原前置，交管理员排查，不要删除活动快照。
+- 插件在清包前写 SQLite 快照；正常离房、退出编辑及重连按对应场景恢复。背包、护甲、副手和基础状态会恢复；不承诺完整复原药水效果或经验条小数进度。恢复失败时请保留数据库、世界和原前置，交管理员排查，不要删除活动快照。
 
 ## 构建与验证
 
@@ -59,4 +59,4 @@ xmake build -y
 pwsh -NoProfile -File tests/unit/run_unit_tests.ps1
 ```
 
-需要 xmake、LLVM `clang-cl` 和 MSVC 工具链。默认 SDK 为 LeviLamina 26.60.10；构建产物位于 `bin/GameMOD-Tacz/`。兼容版 TaCZ 的上游构建单独使用其锁定的 SDK，不要将两套项目互相改版本。技术细节见[技术设计](<docs/TECHNICAL_DESIGN.md>)，已经验证的版本和功能见[验收记录](<docs/VERIFICATION.md>)；可复现的联调步骤见 [Be.D.D. 测试说明](<tests/e2e/README.md>)。
+需要 xmake、LLVM `clang-cl` 和 MSVC 工具链。主插件固定使用 LeviLamina 26.60.13 服务端 SDK；构建产物位于 `bin/GameMOD-Tacz/`。当前[构建版本](<version.json>)为 `26.60.13001`（SDK `26.60.13`、修订 `1`），不表示已经发布。技术细节见[技术设计](<docs/TECHNICAL_DESIGN.md>)，已经验证的版本和功能见[验收记录](<docs/VERIFICATION.md>)；可复现的联调步骤见 [Be.D.D. 测试说明](<tests/e2e/README.md>)。

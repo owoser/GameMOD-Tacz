@@ -338,11 +338,6 @@ hologramlib::IContainerMenu* HologramLibFacade::containerMenus() const noexcept 
     return safeGetDomain(activeLib(), [](hologramlib::IHologramLib& l) -> auto& { return l.containerMenus(); });
 }
 
-hologramlib::IContainerPreview* HologramLibFacade::containerPreview() const noexcept {
-    auto* lib = activeLib();
-    return lib != nullptr ? hologramlib::abi::containerPreview(*lib) : nullptr;
-}
-
 hologramlib::IPlayerSensing* HologramLibFacade::playerSensing() const noexcept {
     return safeGetDomain(activeLib(), [](hologramlib::IHologramLib& l) -> auto& { return l.playerSensing(); });
 }

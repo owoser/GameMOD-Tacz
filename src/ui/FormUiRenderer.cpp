@@ -676,7 +676,7 @@ void FormUiRenderer::showPresetKitDetailForm(
     if (kit.previewChestLoc.has_value() && getPreviewHandler()) {
         BlockLocation const loc          = *kit.previewChestLoc;
         std::string const   previewTitle = kit.displayName + " (实物预览)";
-        form.appendButton("§d实物预览箱 (只读)\n§7查看真实 TaCZ 枪械模型与配件");
+        form.appendButton("§d实物预览箱 (只读)\n§7查看来源箱中的装备和配件摘要");
         actions.emplace_back([this, loc, previewTitle](Player& p) {
             if (auto handler = getPreviewHandler()) {
                 (void)handler(p, loc, previewTitle);

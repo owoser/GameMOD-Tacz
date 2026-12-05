@@ -1,14 +1,17 @@
 #include "ui/ChestUiRenderer.h"
 
+#include "armory/TaczNbtCodec.h"
 #include "core/Config.h"
 #include "core/Logger.h"
 #include "integration/HologramLibFacade.h"
+#include "integration/TaczAdapter.h"
 
 #include "hologramlib/HologramLib.h"
 #include "ll/api/service/Bedrock.h"
 #include "ll/api/thread/ServerThreadExecutor.h"
 #include "mc/platform/UUID.h"
 #include "mc/world/actor/player/Player.h"
+#include "mc/world/item/ItemStack.h"
 #include "mc/world/level/Level.h"
 
 #include <algorithm>
@@ -122,6 +125,41 @@ resolveWeaponIcon(std::string const& iconItemId, std::string const& subCategory,
     item.name   = std::move(name);
     item.lore   = std::move(lore);
     return item;
+}
+
+[[nodiscard]] hologramlib::ContainerMenuItem previewItem(ItemStack const& stack) {
+    if (stack.isNull() || stack.mCount == 0) return {};
+    auto const type = stack.getTypeName();
+    auto const count = static_cast<int>(stack.mCount);
+    auto name = stack.getCustomName();
+    auto lore = stack.getCustomLore();
+    if (isUsableVanillaIcon(type)) {
+        return makeItem(type, std::move(name), std::move(lore), count, static_cast<int>(stack.getAuxValue()));
+    }
+
+    // HologramLib's official display entries are icons and text, not native ItemStacks.
+    // Use vanilla icons for custom types; don't advertise or forward custom stack NBT.
+    std::string icon = "minecraft:paper";
+    if (auto gun = TaczNbtCodec::extractGunMeta(stack); gun && !gun->gunId.empty()) {
+        icon = "minecraft:crossbow";
+        if (name.empty()) name = gun->gunId;
+        lore.push_back("§7枪械: " + gun->gunId);
+        for (size_t i = 0; i < gun->attachmentIds.size(); ++i) {
+            if (!gun->attachmentIds[i].empty()) {
+                lore.push_back("§7" + std::string(toDisplayName(static_cast<AttachmentSlot>(i))) + ": " + gun->attachmentIds[i]);
+            }
+        }
+    } else if (auto attachment = TaczNbtCodec::extractAttachmentId(stack)) {
+        icon = "minecraft:spyglass";
+        if (name.empty()) name = *attachment;
+        lore.push_back("§7配件: " + *attachment);
+    } else if (auto ammo = TaczNbtCodec::extractAmmoId(stack)) {
+        icon = "minecraft:iron_nugget";
+        if (name.empty()) name = *ammo;
+        lore.push_back("§7弹药: " + *ammo);
+    }
+    if (name.empty()) name = type;
+    return makeItem(std::move(icon), std::move(name), std::move(lore), count);
 }
 
 [[nodiscard]] hologramlib::ContainerMenuItem makeFiller(std::string type = "minecraft:gray_stained_glass_pane") {
@@ -494,8 +532,8 @@ bool ChestUiRenderer::canOpenPreview(Player& player) {
         return false;
     }
 
-    if (HologramLibFacade::getInstance().containerPreview() == nullptr) {
-        player.sendMessage("§e[提示] HologramLib 容器实物预览接口不可用。");
+    if (HologramLibFacade::getInstance().containerMenus() == nullptr) {
+        player.sendMessage("§e[提示] HologramLib 虚拟容器接口不可用。");
         return false;
     }
 
@@ -504,44 +542,28 @@ bool ChestUiRenderer::canOpenPreview(Player& player) {
 
 void ChestUiRenderer::showPreviewChest(Player& player, BlockLocation const& loc, std::string const& title) {
     if (!canOpenPreview(player)) return;
-    auto& facade = HologramLibFacade::getInstance();
-    auto* previewApi = facade.containerPreview();
-    if (!previewApi) return;
-
-    auto const playerName = player.getRealName();
-    auto const playerUuid = player.getUuid().asString();
-    closeForPlayerName(playerName);
-    int64_t previewId = -1;
+    auto level = ll::service::getLevel();
+    if (!level) return;
     try {
-        previewId = previewApi->preview(
-            playerName, loc.dimension, loc.x, loc.y, loc.z, title.empty() ? "装备实物预览 (只读)" : title
-        );
-    } catch (std::exception const& ex) {
-        logger().warn("Container preview at dim {} ({}, {}, {}) raised: {}", loc.dimension, loc.x, loc.y, loc.z, ex.what());
-    } catch (...) {
-        logger().warn("Container preview at dim {} ({}, {}, {}) raised an unknown exception", loc.dimension, loc.x, loc.y, loc.z);
-    }
-    if (previewId < 0) {
-        logger().warn("Container preview at dim {} ({}, {}, {}) returned {}", loc.dimension, loc.x, loc.y, loc.z, previewId);
-        player.sendMessage("§c[提示] 无法打开实物预览箱（目标容器未加载或坐标无效）。");
-        return;
-    }
-
-    // HologramLib creates previews in the same virtual-menu manager as containerMenus().
-    {
-        std::lock_guard lock(mMutex);
-        if (mActive) {
-            facade.trackMenu(previewId, playerName);
-            ActiveMenuSession session;
-            session.menuId        = previewId;
-            session.revision      = ++mNextRevision;
-            session.screen        = ScreenKind::Preview;
-            session.playerUuid    = playerUuid;
-            mSessions[playerName] = std::move(session);
+        std::string error;
+        auto items = TaczAdapter::readChestContents(*level, loc, error);
+        if (!error.empty()) {
+            player.sendMessage("§c[提示] 无法预览容器：" + error);
             return;
         }
+        hologramlib::ContainerMenuSpec spec;
+        spec.title = title.empty() ? "装备实物预览 (只读)" : title;
+        spec.rows = items.size() > 27 ? 6 : 3;
+        spec.items.reserve(std::min<size_t>(items.size(), 54));
+        for (size_t i = 0; i < std::min<size_t>(items.size(), 54); ++i) {
+            spec.items.push_back(previewItem(items[i]));
+        }
+        // No server-side container or slot callbacks are attached to this view.
+        if (openOrUpdateMenu(player, ScreenKind::Preview, std::move(spec), {})) return;
+    } catch (std::exception const& ex) {
+        logger().warn("Container preview at dim {} ({}, {}, {}) failed: {}", loc.dimension, loc.x, loc.y, loc.z, ex.what());
     }
-    (void)facade.closeTrackedMenu(previewId);
+    player.sendMessage("§c[提示] 无法打开只读装备预览。");
 }
 
 void ChestUiRenderer::requestPreviewChest(Player& player, BlockLocation const& loc, std::string const& title) {
@@ -898,7 +920,7 @@ void ChestUiRenderer::showWaitingHub(Player& player, WaitingHubVm const& vm) {
             "minecraft:ender_eye",
             "§d§l实物预览当前装备",
             {
-                "§7以只读模式查看真实 TaCZ 枪械模型与配件",
+                "§7只读查看来源箱中的装备与配件摘要",
                 "§7物品仅供预览，无法取走",
                 "§d▶ 点击打开实物预览箱",
             }
@@ -1096,7 +1118,7 @@ void ChestUiRenderer::showLoadoutCenterPage(Player& player, LoadoutCenterVm cons
                 spec.items[static_cast<size_t>(previewSlot)] = makeItem(
                     "minecraft:ender_eye",
                     "§d实物预览 · " + kit.displayName,
-                    {"§7打开只读模板箱查看真实 TaCZ 枪械与配件", "§d▶ 点击打开实物预览"}
+                    {"§7打开只读装备清单，查看来源箱内容", "§d▶ 点击打开实物预览"}
                 );
                 actions[previewSlot] = [this, loc, previewTitle](Player& p) {
                     requestPreviewChest(p, loc, previewTitle);
