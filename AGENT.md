@@ -1,0 +1,24 @@
+# GameMOD-Tacz 项目规范
+
+## 开工前
+
+- 本仓是 Minecraft 基岩版的 Windows x64 服务端原生插件，业务代码在 `src/`。先读 [使用说明](README.md)、[技术设计](docs/TECHNICAL_DESIGN.md) 与任务涉及的实现；测试和版本结论以 [验收记录](docs/VERIFICATION.md) 为准。不要将设计草案接口当作运行时契约。
+- 主插件使用 C++23、clang-cl、xmake。当前构建固定使用 [LeviLamina 26.60.13](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.13) 服务端 SDK，运行目标是 BDS 1.26.60.6、LeviLamina 26.60.13 和基岩版客户端 1.26.60.05；编译目标、历史测试和本次运行验收不能混为一谈。其他补丁版本或 Android、iOS、主机支持须分别验证。
+- 原生 ABI 只走核实过的公开符号或明确声明的兼容接口。若编译/链接确认功能必需且缺少 MCNAPI 导出，立即停下该开发，汇总 MSVC 修饰符号、所需类、平台和理由，按 [LiteLDev/mcapi-requests #352](https://github.com/LiteLDev/mcapi-requests/issues/352) 提报；不绕过，不使用猜测偏移或伪造导出。常规语法、依赖和工具链错误不按缺符号上报。
+
+## 实现与数据
+
+- 游戏玩法及房间状态由服务端决定。新点位必须携带维度；跨房、跨维度和过期会话不能互相影响。库存替换前完成持久化快照；恢复失败时保留活动快照供排查，不删除记录来解除阻塞。校验 TaCZ 白名单和会话后才能写装备，不接受客户端提供的整份枪械标签。
+- 当前部署只采用官方前置：TaCZ-Bedrock 锁定 1.2.0-beta.1，beta.2 等正式 SDK 发布后再接入；上游 dev 只用于审查，反馈需当次授权；不构建、部署或维护私有 TaCZ 分支。原生 3D 改枪、TaCZ 权威爆头归因和命中前副作用拦截是历史配对补丁的能力，不作为官方版功能。套装预览由 GameMOD 通过 BDS 容器组件只读读取，使用官方 HologramLib `IContainerMenu` 展示；不维护 HologramLib 兼容分支，不额外部署 DLL，不把预览摘要当成物品 NBT。
+- `build/`、`bin/`、`.xmake/`、`compat/**/.stage/`、本机 `.dsh/`、运行数据库和测试数据不纳入源码变更。临时构建/调试日志写进 `build/logs/`；发行验收日志可按版本留档，完结后可清理重复日志。
+
+## 验证与交付
+
+- C++ 修改跑 `xmake build -y`；核心规则和数据层跑 `pwsh -NoProfile -File tests/unit/run_unit_tests.ps1`。涉及房间、真实 TaCZ 或库存的变更，按 [Be.D.D. 测试说明](tests/e2e/README.md) 在隔离回环测试服和专用客户端克隆验证，不改生产世界、日常客户端、玩家数据或其他项目。区分 `/damage` 流程用例与真实客户端触发的枪弹用例。
+- 只有当次用户明确授权才提交或推送发行版。发布前核对 [版本记录](version.json) 的 `version`、`leviLaminaVersion`、`revision`，以及构建后的 manifest、Git 标签与发行包 SHA-256；`version` 的末段按 SDK 补丁号 × 1000 + 修订号计算。不打包私有前置 DLL，不用未通过的回归冒充正式验收。
+
+## 自动迭代与 AOCI
+
+- 只使用本项目 [MCP 配置](.dsh/mcp.json) 的 `aoci_gamemod_tacz`；不得向全局 MCP 加 AOCI 或替其他项目配置。首次建立、后续治理和恢复以当前 `aoci_rules`、`aoci_overview` 及实时 Guide 为准。不得手改正式 AOCI 索引，不用文件名、符号或通用模板批量合成 Entry。
+- 每次改动先落实业务与验证。稳定后只做一次维护入口检查：若受管对象变化，调用 `aoci_maintain`；有语义候选则基于实际证据提交完整当前批次，按 Guide Continue 至剩余为零并核对 Verify/Check。纯只读或只改构建产物不触发维护。遇到审批、Recovery、安全边界或证据不足，按工具结果停下或登记，不静默强推。
+- 若本次工作改变了长期约束（目录、ABI、验证门槛、数据安全或发布规则），在同一任务同步更新本文件及受影响的开发文档，再做 AOCI 收尾；不把一次性执行日志写成规范。这里的自动迭代是后续 Agent 每次任务的收尾规则，不是后台定时器、不自动提交或发布。

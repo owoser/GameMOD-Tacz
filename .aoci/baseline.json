@@ -1,0 +1,819 @@
+{
+  "version": 1,
+  "created_at": "2026-12-05T03:43:23Z",
+  "updated_at": "2026-12-05T11:21:59Z",
+  "files": {
+    ".gitattributes": {
+      "role": "index",
+      "sha256": "b4d3424b7cd3e1d4c863d72bb42d78fe642c0958cad7ef7e6f766ea474108943",
+      "size": 135,
+      "normalized_sha256": "b4d3424b7cd3e1d4c863d72bb42d78fe642c0958cad7ef7e6f766ea474108943"
+    },
+    ".gitignore": {
+      "role": "index",
+      "sha256": "7b9907c1daa101837d42170e0e53eb5bf182b18f244078802fb45358a0c0d66c",
+      "size": 352,
+      "normalized_sha256": "7b9907c1daa101837d42170e0e53eb5bf182b18f244078802fb45358a0c0d66c"
+    },
+    "AGENT.md": {
+      "role": "index",
+      "sha256": "51d896709cdd3bc45eda6e0b0d141b80d486fe5c5e97aca4adc92c7f20bc5318",
+      "size": 4276,
+      "normalized_sha256": "51d896709cdd3bc45eda6e0b0d141b80d486fe5c5e97aca4adc92c7f20bc5318"
+    },
+    "AGENTS.md": {
+      "role": "index",
+      "sha256": "6ed5989ede086e4c37d73b719d069502e15ebb5def8f9ae078d1ebb37f1a5e1e",
+      "size": 13555,
+      "normalized_sha256": "6ed5989ede086e4c37d73b719d069502e15ebb5def8f9ae078d1ebb37f1a5e1e"
+    },
+    "CHANGELOG.md": {
+      "role": "index",
+      "sha256": "2db4857fd7a938c5e43d03089551ae4c5960ecdf4e8780c20ca7a9d29f826f65",
+      "size": 1627,
+      "normalized_sha256": "2db4857fd7a938c5e43d03089551ae4c5960ecdf4e8780c20ca7a9d29f826f65"
+    },
+    "README.md": {
+      "role": "index",
+      "sha256": "4de59b8238a8b0e712b2c5f1a0a3164c6e73f95a0c18016d1c2e8bd34786ed3e",
+      "size": 8064,
+      "normalized_sha256": "4de59b8238a8b0e712b2c5f1a0a3164c6e73f95a0c18016d1c2e8bd34786ed3e"
+    },
+    "aoci.code.txt": {
+      "role": "index",
+      "sha256": "4a9f255eea0043d6fe77570768682e6eb5c39e46477d3e89e6668cd4a06e369a",
+      "size": 43924,
+      "normalized_sha256": "4a9f255eea0043d6fe77570768682e6eb5c39e46477d3e89e6668cd4a06e369a"
+    },
+    "aoci.meta.txt": {
+      "role": "index",
+      "sha256": "fbc304fa05182547e96f1f8404c7c30ad6c366bba9589523f1019c2c1da0427c",
+      "size": 1989,
+      "normalized_sha256": "fbc304fa05182547e96f1f8404c7c30ad6c366bba9589523f1019c2c1da0427c"
+    },
+    "aoci.txt": {
+      "role": "index",
+      "sha256": "0884a299a152662361149dea503ff829a1296fc09874b7dbf6574f3197f4fa0c",
+      "size": 293,
+      "normalized_sha256": "0884a299a152662361149dea503ff829a1296fc09874b7dbf6574f3197f4fa0c"
+    },
+    "compat/hologramlib/.gitignore": {
+      "role": "index",
+      "sha256": "5e322caad28a18aa6c84f758ce8f2225eaf71fdcba8de2a0d95060bfe75ef47c",
+      "size": 9,
+      "normalized_sha256": "5e322caad28a18aa6c84f758ce8f2225eaf71fdcba8de2a0d95060bfe75ef47c"
+    },
+    "compat/hologramlib/LICENSE-HologramLib.txt": {
+      "role": "index",
+      "sha256": "6f9adcb2411c159edc53771a41092e8c5740997c59553f2e2127dd4d0957609d",
+      "size": 2124,
+      "normalized_sha256": "6f9adcb2411c159edc53771a41092e8c5740997c59553f2e2127dd4d0957609d"
+    },
+    "compat/hologramlib/README.md": {
+      "role": "index",
+      "sha256": "cd2d4b08d7c31541c097bee478ebad6f7a7a59ac2adf67843ab9d388dbbcc880",
+      "size": 1350,
+      "normalized_sha256": "cd2d4b08d7c31541c097bee478ebad6f7a7a59ac2adf67843ab9d388dbbcc880"
+    },
+    "compat/hologramlib/build-native-preview.ps1": {
+      "role": "index",
+      "sha256": "6f3d7759bd1b26fcf937eed78c813ec71225bbc25216042a2f8e87741c3145e9",
+      "size": 4016,
+      "normalized_sha256": "6f3d7759bd1b26fcf937eed78c813ec71225bbc25216042a2f8e87741c3145e9"
+    },
+    "compat/hologramlib/native-preview-v26.60.8.patch": {
+      "role": "index",
+      "sha256": "849bd15446dacdec15f896e9044dbf03ddf8a3dc8b0f8be08aea28928b44e8a4",
+      "size": 31542,
+      "normalized_sha256": "849bd15446dacdec15f896e9044dbf03ddf8a3dc8b0f8be08aea28928b44e8a4"
+    },
+    "compat/tacz/.gitignore": {
+      "role": "index",
+      "sha256": "32a2637fc6b8827df0f5cc653d75ed99cf953786ae80b445a017cd957551f62c",
+      "size": 9,
+      "normalized_sha256": "63c103ca4d46f78b603d5c7df1c710909e4ba095b6ebbc4e257dd8601ed495fb"
+    },
+    "compat/tacz/0001-managed-refit-policy.patch": {
+      "role": "index",
+      "sha256": "443f1ae3c900ce67204a9a8cb75b925e662e974b041b7e08f1913bb4ee04d9a1",
+      "size": 41304,
+      "normalized_sha256": "443f1ae3c900ce67204a9a8cb75b925e662e974b041b7e08f1913bb4ee04d9a1"
+    },
+    "compat/tacz/0002-native-combat-policy.patch": {
+      "role": "index",
+      "sha256": "683b65a9946267d1127516621024494748a4cfe79e34c94e801547e96bd4ee08",
+      "size": 20553,
+      "normalized_sha256": "683b65a9946267d1127516621024494748a4cfe79e34c94e801547e96bd4ee08"
+    },
+    "compat/tacz/0003-native-sandbox-ingress.patch": {
+      "role": "index",
+      "sha256": "8a96329cb5b09082c812340caf233ad6d6a40702f1113f33d3aec8b7789ddc16",
+      "size": 48836,
+      "normalized_sha256": "8a96329cb5b09082c812340caf233ad6d6a40702f1113f33d3aec8b7789ddc16"
+    },
+    "compat/tacz/CombatPolicyAbi.h": {
+      "role": "index",
+      "sha256": "83ce4f69f70adb570612fdb209310ba36931d2dac0eeb590bacf2121bbf77031",
+      "size": 1647,
+      "normalized_sha256": "83ce4f69f70adb570612fdb209310ba36931d2dac0eeb590bacf2121bbf77031"
+    },
+    "compat/tacz/LICENSE": {
+      "role": "index",
+      "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+      "size": 35149,
+      "normalized_sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+    },
+    "compat/tacz/Prepare-Provider.ps1": {
+      "role": "index",
+      "sha256": "c29128cc9c1fcc8d5df1e2eae75fafbd183e1d911511685f91b541c484a9817a",
+      "size": 3446,
+      "normalized_sha256": "c29128cc9c1fcc8d5df1e2eae75fafbd183e1d911511685f91b541c484a9817a"
+    },
+    "compat/tacz/README.md": {
+      "role": "index",
+      "sha256": "0d0c4ce3c5e3520018b2d4da90d1674b38583f051cb32a243906eb85c57b1e60",
+      "size": 1497,
+      "normalized_sha256": "0d0c4ce3c5e3520018b2d4da90d1674b38583f051cb32a243906eb85c57b1e60"
+    },
+    "compat/tacz/RefitPolicyAbi.h": {
+      "role": "index",
+      "sha256": "9bbdcb01f0d7ea6c040be742051136c28609dfb417d398ab7a9d09d92199aeb3",
+      "size": 3453,
+      "normalized_sha256": "9bbdcb01f0d7ea6c040be742051136c28609dfb417d398ab7a9d09d92199aeb3"
+    },
+    "docs/TECHNICAL_DESIGN.md": {
+      "role": "index",
+      "sha256": "ee4a3bbde63bab30ece107fdc7687a1ec14dc22a7d7a7c75bf6177a93708577b",
+      "size": 132926,
+      "normalized_sha256": "ee4a3bbde63bab30ece107fdc7687a1ec14dc22a7d7a7c75bf6177a93708577b"
+    },
+    "docs/VERIFICATION.md": {
+      "role": "index",
+      "sha256": "c91e81c8d5d8e9795cad3049ee2cf4a5b1f5a9bf6770341644190283d4eeb281",
+      "size": 4873,
+      "normalized_sha256": "c91e81c8d5d8e9795cad3049ee2cf4a5b1f5a9bf6770341644190283d4eeb281"
+    },
+    "manifest.json": {
+      "role": "index",
+      "sha256": "3ad917ff04e16dccdce7095cb2feff624a7098cf9e15be4b892d37e431b510d0",
+      "size": 398,
+      "normalized_sha256": "3ad917ff04e16dccdce7095cb2feff624a7098cf9e15be4b892d37e431b510d0"
+    },
+    "src/armory/ArmoryManager.cpp": {
+      "role": "index",
+      "sha256": "b59352ef5d3430cde31856a1e1d2f858aaeded17c78658e9adda25eaa2145121",
+      "size": 63359,
+      "normalized_sha256": "b59352ef5d3430cde31856a1e1d2f858aaeded17c78658e9adda25eaa2145121"
+    },
+    "src/armory/ArmoryManager.h": {
+      "role": "index",
+      "sha256": "b583d7334a4fb606c09e5474ae9fbf5a77edc0acb154521ed5bbf17730506e2a",
+      "size": 7847,
+      "normalized_sha256": "b583d7334a4fb606c09e5474ae9fbf5a77edc0acb154521ed5bbf17730506e2a"
+    },
+    "src/armory/GunsmithSandbox.cpp": {
+      "role": "index",
+      "sha256": "a270d46c28f19472649c1216947c74598b09e0fc1bc75b136ddf079b771f206b",
+      "size": 42920,
+      "normalized_sha256": "a270d46c28f19472649c1216947c74598b09e0fc1bc75b136ddf079b771f206b"
+    },
+    "src/armory/GunsmithSandbox.h": {
+      "role": "index",
+      "sha256": "a6b369c8082641f017d28fc02dc8ed43cf343d1ab9108e3bfd2020da333623ae",
+      "size": 4160,
+      "normalized_sha256": "a6b369c8082641f017d28fc02dc8ed43cf343d1ab9108e3bfd2020da333623ae"
+    },
+    "src/armory/LoadoutTypes.h": {
+      "role": "index",
+      "sha256": "b81ad5804c7209af6c23d4b83d43eaab442952ddf7a15a32f855bfd927ad18f9",
+      "size": 21986,
+      "normalized_sha256": "b81ad5804c7209af6c23d4b83d43eaab442952ddf7a15a32f855bfd927ad18f9"
+    },
+    "src/armory/PackJson.h": {
+      "role": "index",
+      "sha256": "4b9943106aeb5b08d000a49f74c23415cde546aa535287efbfd7add857c1e17f",
+      "size": 2823,
+      "normalized_sha256": "4b9943106aeb5b08d000a49f74c23415cde546aa535287efbfd7add857c1e17f"
+    },
+    "src/armory/TaczNbtCodec.cpp": {
+      "role": "index",
+      "sha256": "cc1ac05d20b3af54f70f6d2c0aeb82f8a18aa264c2e78461862a0183f6b4f50e",
+      "size": 13328,
+      "normalized_sha256": "cc1ac05d20b3af54f70f6d2c0aeb82f8a18aa264c2e78461862a0183f6b4f50e"
+    },
+    "src/armory/TaczNbtCodec.h": {
+      "role": "index",
+      "sha256": "1fe91679d65df1e736b679296b200f5e31f94e88ecd683efe690bafd3628f2e8",
+      "size": 3596,
+      "normalized_sha256": "1fe91679d65df1e736b679296b200f5e31f94e88ecd683efe690bafd3628f2e8"
+    },
+    "src/armory/TaczPackCatalog.cpp": {
+      "role": "index",
+      "sha256": "bc9224f52c15a3e0835202d6f71169a6938de2d802c02a1f9245572ce887866b",
+      "size": 22093,
+      "normalized_sha256": "bc9224f52c15a3e0835202d6f71169a6938de2d802c02a1f9245572ce887866b"
+    },
+    "src/armory/TaczPackCatalog.h": {
+      "role": "index",
+      "sha256": "4a3b0f729bacfda2122d8877d07a259c23d3cfda45aad1a78569cfd35aa88ece",
+      "size": 2236,
+      "normalized_sha256": "4a3b0f729bacfda2122d8877d07a259c23d3cfda45aad1a78569cfd35aa88ece"
+    },
+    "src/armory/WeaponProgression.h": {
+      "role": "index",
+      "sha256": "962193ba45a18ec9d6ab7b3d8e5748782b6ccbc5433f5e869c4257774223cfb6",
+      "size": 1175,
+      "normalized_sha256": "962193ba45a18ec9d6ab7b3d8e5748782b6ccbc5433f5e869c4257774223cfb6"
+    },
+    "src/armory/WhitelistAuditor.cpp": {
+      "role": "index",
+      "sha256": "14d281241e9b0c78a030d8df318aa696996bfbe2a45e77680dcd1adf81977ebb",
+      "size": 12838,
+      "normalized_sha256": "14d281241e9b0c78a030d8df318aa696996bfbe2a45e77680dcd1adf81977ebb"
+    },
+    "src/armory/WhitelistAuditor.h": {
+      "role": "index",
+      "sha256": "9b7de7ac09b5583d8ddbe4b87c29f0a8cb16c815434aca87287c6bde2af144c0",
+      "size": 1551,
+      "normalized_sha256": "9b7de7ac09b5583d8ddbe4b87c29f0a8cb16c815434aca87287c6bde2af144c0"
+    },
+    "src/combat/ArenaProtector.cpp": {
+      "role": "index",
+      "sha256": "45f8d7d0ae6da5d48d6bb2eb55582bf9d404023f02c759491bc7f72227de41fe",
+      "size": 30672,
+      "normalized_sha256": "45f8d7d0ae6da5d48d6bb2eb55582bf9d404023f02c759491bc7f72227de41fe"
+    },
+    "src/combat/ArenaProtector.h": {
+      "role": "index",
+      "sha256": "9803cb6cde1f8fbb2ebe61825f0836b0fbb8fbd8b1fcc87f412548350ea56449",
+      "size": 1305,
+      "normalized_sha256": "9803cb6cde1f8fbb2ebe61825f0836b0fbb8fbd8b1fcc87f412548350ea56449"
+    },
+    "src/combat/CombatEngine.cpp": {
+      "role": "index",
+      "sha256": "2230dad5f901ec27721fb47de3fcc835e462e505db5f904a23ea718d495fb9ed",
+      "size": 18592,
+      "normalized_sha256": "2230dad5f901ec27721fb47de3fcc835e462e505db5f904a23ea718d495fb9ed"
+    },
+    "src/combat/CombatEngine.h": {
+      "role": "index",
+      "sha256": "5840349acd5a9c8a033a3de991e03c5e8458808aa02104c8e02742feaaee8ea7",
+      "size": 575,
+      "normalized_sha256": "5840349acd5a9c8a033a3de991e03c5e8458808aa02104c8e02742feaaee8ea7"
+    },
+    "src/command/GameCommand.cpp": {
+      "role": "index",
+      "sha256": "cc0c2e74dfd168ddb6ebaf8095e0e211a0666d28415fa98463666b8bb52c6c80",
+      "size": 33923,
+      "normalized_sha256": "cc0c2e74dfd168ddb6ebaf8095e0e211a0666d28415fa98463666b8bb52c6c80"
+    },
+    "src/command/GameCommand.h": {
+      "role": "index",
+      "sha256": "da35911ce6159f980c07da1d9848e96ffd0f63c205a4c4eb63a9fe5111e63494",
+      "size": 465,
+      "normalized_sha256": "da35911ce6159f980c07da1d9848e96ffd0f63c205a4c4eb63a9fe5111e63494"
+    },
+    "src/core/Base64.cpp": {
+      "role": "index",
+      "sha256": "2bbac6477781cae416582ce9cacd020770d721951c0ec7442ec6d56885d56e81",
+      "size": 5546,
+      "normalized_sha256": "2bbac6477781cae416582ce9cacd020770d721951c0ec7442ec6d56885d56e81"
+    },
+    "src/core/Base64.h": {
+      "role": "index",
+      "sha256": "a7193a20d5bcd2dbf3c9fdaa564e5f81b0dcc0237639c3e727b33c8a6c3d87fb",
+      "size": 551,
+      "normalized_sha256": "a7193a20d5bcd2dbf3c9fdaa564e5f81b0dcc0237639c3e727b33c8a6c3d87fb"
+    },
+    "src/core/Config.cpp": {
+      "role": "index",
+      "sha256": "c580bce3d91aab39cd82f619403f20e875932c71b0880da90fff72caabd578bd",
+      "size": 11856,
+      "normalized_sha256": "c580bce3d91aab39cd82f619403f20e875932c71b0880da90fff72caabd578bd"
+    },
+    "src/core/Config.h": {
+      "role": "index",
+      "sha256": "3db9e8f9a67e7c20ad1c555e75ede400182bb04ed048404e248f9f7bf61b9b08",
+      "size": 4868,
+      "normalized_sha256": "3db9e8f9a67e7c20ad1c555e75ede400182bb04ed048404e248f9f7bf61b9b08"
+    },
+    "src/core/Logger.h": {
+      "role": "index",
+      "sha256": "2fec1f774b15132e9ed21051b8684ec488b1a046356bd6ddc10c365f02b2205f",
+      "size": 269,
+      "normalized_sha256": "2fec1f774b15132e9ed21051b8684ec488b1a046356bd6ddc10c365f02b2205f"
+    },
+    "src/core/Types.h": {
+      "role": "index",
+      "sha256": "8b447db24df471b773a983c2995a27b03b316229034708e4078961ed86f7eba3",
+      "size": 10936,
+      "normalized_sha256": "8b447db24df471b773a983c2995a27b03b316229034708e4078961ed86f7eba3"
+    },
+    "src/hud/HudService.cpp": {
+      "role": "index",
+      "sha256": "151e611387c4387379ae1796b73724d1badd0b8870e491d48607970fe3608658",
+      "size": 12261,
+      "normalized_sha256": "151e611387c4387379ae1796b73724d1badd0b8870e491d48607970fe3608658"
+    },
+    "src/hud/HudService.h": {
+      "role": "index",
+      "sha256": "584e812ce7b02e2b9bc5ac2107c504e7db875813211125f5a849f7c58b9488b5",
+      "size": 1790,
+      "normalized_sha256": "584e812ce7b02e2b9bc5ac2107c504e7db875813211125f5a849f7c58b9488b5"
+    },
+    "src/integration/HologramLibFacade.cpp": {
+      "role": "index",
+      "sha256": "b1c9f0f3ac844b478c30e154bcf66376b8b2b34b7d8855df15f05356deb9f34c",
+      "size": 25419,
+      "normalized_sha256": "b1c9f0f3ac844b478c30e154bcf66376b8b2b34b7d8855df15f05356deb9f34c"
+    },
+    "src/integration/HologramLibFacade.h": {
+      "role": "index",
+      "sha256": "bd1701579b54e364a7fe497aac184f52c09572890739acb78e542bd956973844",
+      "size": 6175,
+      "normalized_sha256": "bd1701579b54e364a7fe497aac184f52c09572890739acb78e542bd956973844"
+    },
+    "src/integration/TaczAdapter.cpp": {
+      "role": "index",
+      "sha256": "b78894d2ebbb7e03f5f6603eff330ad69ff7edfd43cceed7da4d867cd80508b6",
+      "size": 6265,
+      "normalized_sha256": "b78894d2ebbb7e03f5f6603eff330ad69ff7edfd43cceed7da4d867cd80508b6"
+    },
+    "src/integration/TaczAdapter.h": {
+      "role": "index",
+      "sha256": "4b0edd982a8d81f162de9a87ddf8f1a8757e8e36472f016cc1b75d07579de8ba",
+      "size": 713,
+      "normalized_sha256": "4b0edd982a8d81f162de9a87ddf8f1a8757e8e36472f016cc1b75d07579de8ba"
+    },
+    "src/integration/TaczCombatPolicy.cpp": {
+      "role": "index",
+      "sha256": "4161c01ad4e893c8eeead8bc04e1bf38e062ad394f4a3ebf1d5f896ce2995a93",
+      "size": 1141,
+      "normalized_sha256": "4161c01ad4e893c8eeead8bc04e1bf38e062ad394f4a3ebf1d5f896ce2995a93"
+    },
+    "src/integration/TaczCombatPolicy.h": {
+      "role": "index",
+      "sha256": "731999117e195a763ad527a488a24e6046c0b1d49d9fdb26700f5c4b223adf85",
+      "size": 894,
+      "normalized_sha256": "731999117e195a763ad527a488a24e6046c0b1d49d9fdb26700f5c4b223adf85"
+    },
+    "src/integration/TaczRuntimePolicy.cpp": {
+      "role": "index",
+      "sha256": "61d0a9529633eb234a3cc05d2a19da6beb92427cace469ade15daf1a65dd11a6",
+      "size": 1415,
+      "normalized_sha256": "61d0a9529633eb234a3cc05d2a19da6beb92427cace469ade15daf1a65dd11a6"
+    },
+    "src/integration/TaczRuntimePolicy.h": {
+      "role": "index",
+      "sha256": "9af42f4b55c23503e7abce4fa9d221d8ef3d1e8aaa0c86279584ba16500cb377",
+      "size": 1324,
+      "normalized_sha256": "9af42f4b55c23503e7abce4fa9d221d8ef3d1e8aaa0c86279584ba16500cb377"
+    },
+    "src/mod/Entry.cpp": {
+      "role": "index",
+      "sha256": "d349324f520e99c40e78cfa8d959392564ac07978f7241cb6aa5a9c3ac46ca09",
+      "size": 14768,
+      "normalized_sha256": "d349324f520e99c40e78cfa8d959392564ac07978f7241cb6aa5a9c3ac46ca09"
+    },
+    "src/mod/Entry.h": {
+      "role": "index",
+      "sha256": "94f8346ca1a98b7232e9f5171c8f4efda7f35224adf796ae878a79fb06b3bf9a",
+      "size": 401,
+      "normalized_sha256": "94f8346ca1a98b7232e9f5171c8f4efda7f35224adf796ae878a79fb06b3bf9a"
+    },
+    "src/mod/MemoryOperators.cpp": {
+      "role": "index",
+      "sha256": "b42bb4d39d345b25f654dbfbb37711f6fbb9145ce723e2966b3d86e2a5b3b47e",
+      "size": 177,
+      "normalized_sha256": "b42bb4d39d345b25f654dbfbb37711f6fbb9145ce723e2966b3d86e2a5b3b47e"
+    },
+    "src/mode/IGameMode.h": {
+      "role": "index",
+      "sha256": "63b0171c2fe06308cd93dd23611af8f25e31d250e802532b036daeab7d1ec230",
+      "size": 2811,
+      "normalized_sha256": "63b0171c2fe06308cd93dd23611af8f25e31d250e802532b036daeab7d1ec230"
+    },
+    "src/mode/ObjectiveRules.cpp": {
+      "role": "index",
+      "sha256": "0757e54d100e916a2a23fe286024236b74ea66e309ef1a43b335ff8fcd38735b",
+      "size": 20804,
+      "normalized_sha256": "0757e54d100e916a2a23fe286024236b74ea66e309ef1a43b335ff8fcd38735b"
+    },
+    "src/mode/ObjectiveRules.h": {
+      "role": "index",
+      "sha256": "f3214cbd53131f730dbdec6dbba9cda2b987a408f904c81498d8864118444342",
+      "size": 8535,
+      "normalized_sha256": "f3214cbd53131f730dbdec6dbba9cda2b987a408f904c81498d8864118444342"
+    },
+    "src/mode/SpawnSelector.cpp": {
+      "role": "index",
+      "sha256": "57cc4ed2f3ac3b64984a1a5449492c9a22a0c3ac33571fcedbb27a9c28adbbd6",
+      "size": 5093,
+      "normalized_sha256": "57cc4ed2f3ac3b64984a1a5449492c9a22a0c3ac33571fcedbb27a9c28adbbd6"
+    },
+    "src/mode/SpawnSelector.h": {
+      "role": "index",
+      "sha256": "75a7950378e0f3315a64fc15b15496496c9e575441fd282be72aadfd757b7757",
+      "size": 2241,
+      "normalized_sha256": "75a7950378e0f3315a64fc15b15496496c9e575441fd282be72aadfd757b7757"
+    },
+    "src/mode/SpawnVisibility.cpp": {
+      "role": "index",
+      "sha256": "70ebce456299f0817c76d016db5c0a40fe3ceef7cc453dbae4583c92f6480d46",
+      "size": 2593,
+      "normalized_sha256": "70ebce456299f0817c76d016db5c0a40fe3ceef7cc453dbae4583c92f6480d46"
+    },
+    "src/mode/SpawnVisibility.h": {
+      "role": "index",
+      "sha256": "444e0d848afe40ec5aab298f778f1dfdee44ec1e8b95ed2ec193db9a9c941689",
+      "size": 420,
+      "normalized_sha256": "444e0d848afe40ec5aab298f778f1dfdee44ec1e8b95ed2ec193db9a9c941689"
+    },
+    "src/mode/TeamDeathmatchMode.cpp": {
+      "role": "index",
+      "sha256": "ba872caa9080de059aa5ea0a4ded824cd6531c327e3f047fba4bf5fda847b8e0",
+      "size": 5838,
+      "normalized_sha256": "ba872caa9080de059aa5ea0a4ded824cd6531c327e3f047fba4bf5fda847b8e0"
+    },
+    "src/mode/TeamDeathmatchMode.h": {
+      "role": "index",
+      "sha256": "61e71bcbf547070b7aaff1d0e7639c835cb6410ff24cf12481950a35b2942499",
+      "size": 1738,
+      "normalized_sha256": "61e71bcbf547070b7aaff1d0e7639c835cb6410ff24cf12481950a35b2942499"
+    },
+    "src/room/Room.cpp": {
+      "role": "index",
+      "sha256": "055f4d047bd282197420fbc37b086676a2e2ffbd0f23859c4ff0a57d0e10a88d",
+      "size": 74535,
+      "normalized_sha256": "055f4d047bd282197420fbc37b086676a2e2ffbd0f23859c4ff0a57d0e10a88d"
+    },
+    "src/room/Room.h": {
+      "role": "index",
+      "sha256": "213af4e5f608b8fb6f1f0a73d97739c8980381445c65ba900226d513f775bc78",
+      "size": 6698,
+      "normalized_sha256": "213af4e5f608b8fb6f1f0a73d97739c8980381445c65ba900226d513f775bc78"
+    },
+    "src/room/RoomManager.cpp": {
+      "role": "index",
+      "sha256": "855341642a28a01ef3e274993ea4f7b91c26a2638886f91711695d58de80a62f",
+      "size": 30373,
+      "normalized_sha256": "855341642a28a01ef3e274993ea4f7b91c26a2638886f91711695d58de80a62f"
+    },
+    "src/room/RoomManager.h": {
+      "role": "index",
+      "sha256": "2600f5a903e9a03649eba46d1507a2a1fe90c1bc1fc334464e3e9108f8e703f4",
+      "size": 2511,
+      "normalized_sha256": "2600f5a903e9a03649eba46d1507a2a1fe90c1bc1fc334464e3e9108f8e703f4"
+    },
+    "src/room/RoomTypes.h": {
+      "role": "index",
+      "sha256": "d9c35a23d30c4a9d710b6d6f0dd29fa15bc94ecf76aa1ad6de8fdaa2745dc105",
+      "size": 20851,
+      "normalized_sha256": "d9c35a23d30c4a9d710b6d6f0dd29fa15bc94ecf76aa1ad6de8fdaa2745dc105"
+    },
+    "src/setup/SetupSession.cpp": {
+      "role": "index",
+      "sha256": "e167d8b69edeef8a5641a35d7b693c94a458e7d4c3eb67b1a3b47e042a474e07",
+      "size": 32188,
+      "normalized_sha256": "e167d8b69edeef8a5641a35d7b693c94a458e7d4c3eb67b1a3b47e042a474e07"
+    },
+    "src/setup/SetupSession.h": {
+      "role": "index",
+      "sha256": "fb49dd1efee5255263904b9953ac57a3cd5900e8bf8ca2e16125306a33257260",
+      "size": 3326,
+      "normalized_sha256": "fb49dd1efee5255263904b9953ac57a3cd5900e8bf8ca2e16125306a33257260"
+    },
+    "src/setup/SetupVisualizer.cpp": {
+      "role": "index",
+      "sha256": "e4932ce9977ee67dd6b4a645a0c8aeda7d3b0dde69a9fe6ac463ad92ea1ef0f3",
+      "size": 7532,
+      "normalized_sha256": "e4932ce9977ee67dd6b4a645a0c8aeda7d3b0dde69a9fe6ac463ad92ea1ef0f3"
+    },
+    "src/setup/SetupVisualizer.h": {
+      "role": "index",
+      "sha256": "3c40a6c7cd608c1a9817d4af9f7478e6089a0f203148eb3955d03c638d78782b",
+      "size": 850,
+      "normalized_sha256": "3c40a6c7cd608c1a9817d4af9f7478e6089a0f203148eb3955d03c638d78782b"
+    },
+    "src/storage/JsonStorage.cpp": {
+      "role": "index",
+      "sha256": "6519d0892c95b3a51dcbe1564c3c599e5c67415d9bb752f419196e2d630ded85",
+      "size": 11531,
+      "normalized_sha256": "6519d0892c95b3a51dcbe1564c3c599e5c67415d9bb752f419196e2d630ded85"
+    },
+    "src/storage/JsonStorage.h": {
+      "role": "index",
+      "sha256": "78089325f198c594ea681a2a695139cc746014b60d4b435245c786346319202f",
+      "size": 1950,
+      "normalized_sha256": "78089325f198c594ea681a2a695139cc746014b60d4b435245c786346319202f"
+    },
+    "src/storage/PlayerSnapshotStore.cpp": {
+      "role": "index",
+      "sha256": "c2d29a44b651402e9829eb46d66c180cf82fbdae5fd6063b092f379aef26276d",
+      "size": 13756,
+      "normalized_sha256": "c2d29a44b651402e9829eb46d66c180cf82fbdae5fd6063b092f379aef26276d"
+    },
+    "src/storage/PlayerSnapshotStore.h": {
+      "role": "index",
+      "sha256": "eda47e61707af3bef89c70057ebcbf29e17d19540cd9ac9862ec6d2511679ea4",
+      "size": 1607,
+      "normalized_sha256": "eda47e61707af3bef89c70057ebcbf29e17d19540cd9ac9862ec6d2511679ea4"
+    },
+    "src/storage/SqliteDb.cpp": {
+      "role": "index",
+      "sha256": "63a59482fb457a7cfa911cb1b8a3971e012f321eb26f9fab527dee9952bb2748",
+      "size": 39632,
+      "normalized_sha256": "63a59482fb457a7cfa911cb1b8a3971e012f321eb26f9fab527dee9952bb2748"
+    },
+    "src/storage/SqliteDb.h": {
+      "role": "index",
+      "sha256": "3730fbbdd711cc5d3f8d9a2299c1f3a76b1615f301cff6e803ec47e43e9cb0e9",
+      "size": 5507,
+      "normalized_sha256": "3730fbbdd711cc5d3f8d9a2299c1f3a76b1615f301cff6e803ec47e43e9cb0e9"
+    },
+    "src/ui/ChestUiRenderer.cpp": {
+      "role": "index",
+      "sha256": "ca0ccba2076d68351decc43a91c15745d22581d18d85694e35b8fe6a41e2578c",
+      "size": 79897,
+      "normalized_sha256": "ca0ccba2076d68351decc43a91c15745d22581d18d85694e35b8fe6a41e2578c"
+    },
+    "src/ui/ChestUiRenderer.h": {
+      "role": "index",
+      "sha256": "fe24eef20265e268c7009702e129d3ab3a717362e7a479566dbfc552583bf5f8",
+      "size": 5658,
+      "normalized_sha256": "fe24eef20265e268c7009702e129d3ab3a717362e7a479566dbfc552583bf5f8"
+    },
+    "src/ui/DeviceDetector.cpp": {
+      "role": "index",
+      "sha256": "63f02334601dd884b7de337c9716c98dfc2e36e1909564697b4e85570cfbbec8",
+      "size": 8808,
+      "normalized_sha256": "63f02334601dd884b7de337c9716c98dfc2e36e1909564697b4e85570cfbbec8"
+    },
+    "src/ui/DeviceDetector.h": {
+      "role": "index",
+      "sha256": "f47b37ab53c72b14448802fc879f930b0908ebbb23ced6eeb712726fdd1d5ec6",
+      "size": 1774,
+      "normalized_sha256": "f47b37ab53c72b14448802fc879f930b0908ebbb23ced6eeb712726fdd1d5ec6"
+    },
+    "src/ui/FormUiRenderer.cpp": {
+      "role": "index",
+      "sha256": "a2f0790ef226460cbfcfd7c7d42ded3a155534f054673d02a5e5ace0cb9eeeeb",
+      "size": 55387,
+      "normalized_sha256": "a2f0790ef226460cbfcfd7c7d42ded3a155534f054673d02a5e5ace0cb9eeeeb"
+    },
+    "src/ui/FormUiRenderer.h": {
+      "role": "index",
+      "sha256": "94d7972c4b80b915aa75018e2ff0069b537a944930aea0706ca40faaba3a853d",
+      "size": 4018,
+      "normalized_sha256": "94d7972c4b80b915aa75018e2ff0069b537a944930aea0706ca40faaba3a853d"
+    },
+    "src/ui/GameUi.cpp": {
+      "role": "index",
+      "sha256": "76833d714caf64960114b24ad14fdf224e2aaf601013ae53c71fb8105ab2829a",
+      "size": 15818,
+      "normalized_sha256": "76833d714caf64960114b24ad14fdf224e2aaf601013ae53c71fb8105ab2829a"
+    },
+    "src/ui/GameUi.h": {
+      "role": "index",
+      "sha256": "373f515e6623458fb7fdef3ea31d837c430008ef7ace21ad6b65b1aa90be0159",
+      "size": 211,
+      "normalized_sha256": "373f515e6623458fb7fdef3ea31d837c430008ef7ace21ad6b65b1aa90be0159"
+    },
+    "src/ui/IUiRenderer.h": {
+      "role": "index",
+      "sha256": "be2e0f582d535acc54598265a0b604600a2a49553d5f1d59308034eaf728fad0",
+      "size": 1192,
+      "normalized_sha256": "be2e0f582d535acc54598265a0b604600a2a49553d5f1d59308034eaf728fad0"
+    },
+    "src/ui/UiRouter.cpp": {
+      "role": "index",
+      "sha256": "5789658d8f67b6467714a687e0120e71d5e272b1bb19702233d3b16f550bda2e",
+      "size": 10688,
+      "normalized_sha256": "5789658d8f67b6467714a687e0120e71d5e272b1bb19702233d3b16f550bda2e"
+    },
+    "src/ui/UiRouter.h": {
+      "role": "index",
+      "sha256": "66d7684be4934544331a6fe3ef84ea19824c2411979cd1a94026eaadaafe8d69",
+      "size": 3604,
+      "normalized_sha256": "66d7684be4934544331a6fe3ef84ea19824c2411979cd1a94026eaadaafe8d69"
+    },
+    "src/ui/UiTypes.h": {
+      "role": "index",
+      "sha256": "ba7357ef1f367aef1d4bcd63847ad5a830d3b4244be5f8674a182e5f081ae8f8",
+      "size": 11246,
+      "normalized_sha256": "ba7357ef1f367aef1d4bcd63847ad5a830d3b4244be5f8674a182e5f081ae8f8"
+    },
+    "tests/e2e/README.md": {
+      "role": "observe",
+      "sha256": "75d938c737faac67f9a49bd0c484629518b677e1f7cb894a51d0ca2d1fee2953",
+      "size": 2509,
+      "normalized_sha256": "75d938c737faac67f9a49bd0c484629518b677e1f7cb894a51d0ca2d1fee2953"
+    },
+    "tests/e2e/lib/bedd-client.mjs": {
+      "role": "observe",
+      "sha256": "7ed5bb36dd65533887bfe627f72988ddfdb55c93816eef65b34a80ca57b43306",
+      "size": 12629,
+      "normalized_sha256": "7ed5bb36dd65533887bfe627f72988ddfdb55c93816eef65b34a80ca57b43306"
+    },
+    "tests/e2e/lib/bot-swarm.mjs": {
+      "role": "observe",
+      "sha256": "12bee846bced27fa4ca1100ee02511e948ce739a286d7b92a537a46815a1666e",
+      "size": 11970,
+      "normalized_sha256": "12bee846bced27fa4ca1100ee02511e948ce739a286d7b92a537a46815a1666e"
+    },
+    "tests/e2e/lib/ll-custom-packets.mjs": {
+      "role": "observe",
+      "sha256": "40e44cce085812e9d205a2ea5d7d076d6a958f6bf729972bba71985f40adfb4b",
+      "size": 7485,
+      "normalized_sha256": "40e44cce085812e9d205a2ea5d7d076d6a958f6bf729972bba71985f40adfb4b"
+    },
+    "tests/e2e/lib/real-client.mjs": {
+      "role": "observe",
+      "sha256": "ef6db00e3646b305b0000dd5c7dddfe76eec97428ba6919fe4db90064048db3c",
+      "size": 13922,
+      "normalized_sha256": "ef6db00e3646b305b0000dd5c7dddfe76eec97428ba6919fe4db90064048db3c"
+    },
+    "tests/e2e/lib/test-env.mjs": {
+      "role": "observe",
+      "sha256": "6e7917981640b75337730e8e052fa1653a05a4320d4264609793e4f1e5a2e4ec",
+      "size": 4126,
+      "normalized_sha256": "6e7917981640b75337730e8e052fa1653a05a4320d4264609793e4f1e5a2e4ec"
+    },
+    "tests/e2e/package.json": {
+      "role": "observe",
+      "sha256": "6b82bfc6679d094c881011ea050fcac953e1cd7f6abc6412366402b821ca7631",
+      "size": 872,
+      "normalized_sha256": "6b82bfc6679d094c881011ea050fcac953e1cd7f6abc6412366402b821ca7631"
+    },
+    "tests/e2e/scripts/deploy-mod.ps1": {
+      "role": "observe",
+      "sha256": "46fd0d5ed11db5d0b79c2f4f1edd4aa29fba7b25c0703d8ae00219df14a4350a",
+      "size": 3734,
+      "normalized_sha256": "46fd0d5ed11db5d0b79c2f4f1edd4aa29fba7b25c0703d8ae00219df14a4350a"
+    },
+    "tests/e2e/scripts/setup-bedboo.ps1": {
+      "role": "observe",
+      "sha256": "1db4b474e9a85708aff5b1b9db27229999e04f7e14fc1d2e59068fa3ef176d32",
+      "size": 1434,
+      "normalized_sha256": "1db4b474e9a85708aff5b1b9db27229999e04f7e14fc1d2e59068fa3ef176d32"
+    },
+    "tests/e2e/specs/00-smoke.test.mjs": {
+      "role": "observe",
+      "sha256": "1200d4e67ac2eedfd4d590d4e382c625d9e156dabcd3880e817410aad8e998d6",
+      "size": 3784,
+      "normalized_sha256": "1200d4e67ac2eedfd4d590d4e382c625d9e156dabcd3880e817410aad8e998d6"
+    },
+    "tests/e2e/specs/01-room-setup.test.mjs": {
+      "role": "observe",
+      "sha256": "f86b2da4492ce59ac1ad6ac1704a55471937bb0de1ebab9cbbdb155fdf3bc796",
+      "size": 7405,
+      "normalized_sha256": "f86b2da4492ce59ac1ad6ac1704a55471937bb0de1ebab9cbbdb155fdf3bc796"
+    },
+    "tests/e2e/specs/02-state-machine.test.mjs": {
+      "role": "observe",
+      "sha256": "45ed8eedf39ec42165ed3bfd74751ef67de9d371cb6f7e57891c1ffc2c82ed12",
+      "size": 7896,
+      "normalized_sha256": "45ed8eedf39ec42165ed3bfd74751ef67de9d371cb6f7e57891c1ffc2c82ed12"
+    },
+    "tests/e2e/specs/03-ui-loadout.test.mjs": {
+      "role": "observe",
+      "sha256": "98bcaf371cddb4b6fa553d19dd0c4dd2dcd62a79e6975c99d1abab2b90555718",
+      "size": 7347,
+      "normalized_sha256": "98bcaf371cddb4b6fa553d19dd0c4dd2dcd62a79e6975c99d1abab2b90555718"
+    },
+    "tests/e2e/specs/04-tdm-combat.test.mjs": {
+      "role": "observe",
+      "sha256": "2e312e19b0715a152042294d4f33503d59f2c944ab3434cd6d52a2ebde36c789",
+      "size": 11927,
+      "normalized_sha256": "2e312e19b0715a152042294d4f33503d59f2c944ab3434cd6d52a2ebde36c789"
+    },
+    "tests/e2e/specs/05-real-client.test.mjs": {
+      "role": "observe",
+      "sha256": "c21af58770d0eaba27fcca83e2e0792523f64f828fe178dd1a702e331e92cc09",
+      "size": 29410,
+      "normalized_sha256": "c21af58770d0eaba27fcca83e2e0792523f64f828fe178dd1a702e331e92cc09"
+    },
+    "tests/e2e/specs/06-objective-modes.test.mjs": {
+      "role": "observe",
+      "sha256": "1095e0111e82cb53eb10d71a3bbc6b72d039f830e7ee223a9737a34d359366ce",
+      "size": 24634,
+      "normalized_sha256": "1095e0111e82cb53eb10d71a3bbc6b72d039f830e7ee223a9737a34d359366ce"
+    },
+    "tests/e2e/specs/08-container-preview.test.mjs": {
+      "role": "observe",
+      "sha256": "ef0854d02334e66be491ab97c8edf02b443aebb92fffcbd47168260a8e9ad597",
+      "size": 17104,
+      "normalized_sha256": "ef0854d02334e66be491ab97c8edf02b443aebb92fffcbd47168260a8e9ad597"
+    },
+    "tests/unit/run_unit_tests.ps1": {
+      "role": "observe",
+      "sha256": "c37efde211fa9370ee8feea75b67fc0b815069e2fb2755f1bcd867d1c44d4dd3",
+      "size": 9278,
+      "normalized_sha256": "c37efde211fa9370ee8feea75b67fc0b815069e2fb2755f1bcd867d1c44d4dd3"
+    },
+    "tests/unit/test_core.cpp": {
+      "role": "observe",
+      "sha256": "9cafe5729db14ad7d4fb3fe6326ca3fb5b3dfab34da50a195f298ceba9e88122",
+      "size": 71484,
+      "normalized_sha256": "9cafe5729db14ad7d4fb3fe6326ca3fb5b3dfab34da50a195f298ceba9e88122"
+    },
+    "third_party/hologramlib/LICENSE": {
+      "role": "index",
+      "sha256": "30aef992403e36630573b82637aae450b7b4851386196ad91e707c3c2023604f",
+      "size": 2159,
+      "normalized_sha256": "6f9adcb2411c159edc53771a41092e8c5740997c59553f2e2127dd4d0957609d"
+    },
+    "third_party/hologramlib/include/hologramlib/AbiCompat.h": {
+      "role": "index",
+      "sha256": "09d3253d95a038d89b7eaff0220d31516ea12f6ab0dc93b29bc61c396e9d3b30",
+      "size": 2327,
+      "normalized_sha256": "09d3253d95a038d89b7eaff0220d31516ea12f6ab0dc93b29bc61c396e9d3b30"
+    },
+    "third_party/hologramlib/include/hologramlib/HologramLib.h": {
+      "role": "index",
+      "sha256": "49e3ad345a22273eccb3d41270f3aa11526930ec7e5b6950022fb2b879dd360b",
+      "size": 47879,
+      "normalized_sha256": "49e3ad345a22273eccb3d41270f3aa11526930ec7e5b6950022fb2b879dd360b"
+    },
+    "version.json": {
+      "role": "index",
+      "sha256": "633d1d6f5a43d68d790688acc4a20f5b0797facbfcb019a516d9471772856f24",
+      "size": 83,
+      "normalized_sha256": "633d1d6f5a43d68d790688acc4a20f5b0797facbfcb019a516d9471772856f24"
+    },
+    "xmake.lua": {
+      "role": "index",
+      "sha256": "60b58ceab7a7f4b976d6980f85778b2cd0cb31ec6ed2baa0614dacdcb01d7d9c",
+      "size": 3839,
+      "normalized_sha256": "60b58ceab7a7f4b976d6980f85778b2cd0cb31ec6ed2baa0614dacdcb01d7d9c"
+    }
+  },
+  "managed_scope": {
+    "version": "managed-scope-baseline/v1",
+    "policy_identity": "67c38698a72caf03a335236b20682496197b5bb4227a41f0f5765f10b824a982",
+    "observe_change_policy": "review_required",
+    "budget_policy_identity": "15e9b37a6c57e9bf03c9df3d0d049eb5b9a7f5540f9d34960408114e2538a32d",
+    "budget_policy": {
+      "version": "cognition-budget-policy/v1",
+      "mode": "enforce",
+      "whole_index": {
+        "target_tokens": 200000,
+        "warning_tokens": 300000,
+        "max_tokens": 400000
+      },
+      "r": [
+        {
+          "min_c": 1,
+          "max_c": 4,
+          "target_tokens": 25,
+          "max_tokens": 50
+        },
+        {
+          "min_c": 5,
+          "max_c": 7,
+          "target_tokens": 45,
+          "max_tokens": 90
+        },
+        {
+          "min_c": 8,
+          "max_c": 8,
+          "target_tokens": 70,
+          "max_tokens": 140
+        },
+        {
+          "min_c": 9,
+          "max_c": 9,
+          "target_tokens": 90,
+          "max_tokens": 180
+        }
+      ],
+      "s": [
+        {
+          "min_c": 1,
+          "max_c": 4,
+          "target_tokens": 20,
+          "max_tokens": 40
+        },
+        {
+          "min_c": 5,
+          "max_c": 7,
+          "target_tokens": 40,
+          "max_tokens": 80
+        },
+        {
+          "min_c": 8,
+          "max_c": 8,
+          "target_tokens": 70,
+          "max_tokens": 140
+        },
+        {
+          "min_c": 9,
+          "max_c": 9,
+          "target_tokens": 100,
+          "max_tokens": 200
+        }
+      ]
+    },
+    "apply_authorization_mode": "auto"
+  }
+}
