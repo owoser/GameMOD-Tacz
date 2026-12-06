@@ -7,6 +7,7 @@
 - 当前源码的目标组合：**BDS 1.26.60.6、[LeviLamina 26.60.13](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.13)、官方 [HologramLib 26.60.8](https://ieckseyr.github.io/HologramLib/abi/levilamina/)、官方 [TaCZ-Bedrock 1.2.0-beta.1](https://github.com/MRUIAW/TACZ-Bedrock)、UtilityRenderDistanceExpansion 1.1.0**；Windows 客户端为基岩版 1.26.60.05。不要混搭 `26.60.*` 补丁版本；本次不升级 TaCZ beta.2。目标组合不代表已验收，实测范围见[验收记录](<docs/VERIFICATION.md>)。
 - 已发布的版本请到 [GitHub Releases](https://github.com/owoser/GameMOD-Tacz/releases) 下载并遵循该版本的安装说明。切换到当前源码的目标组合时，如果旧安装使用了定制 HologramLib 或 TaCZ DLL，请在停服且退出客户端后恢复各端对应的官方版本。将 `GameMOD-Tacz` 目录放到服务端 `mods/`；更新前备份世界和插件的 `config/`、`data/`，不要用新文件覆盖现有数据。不要热卸载 DLL；服务端和客户端完整重启后，执行 `ll list`、`/game list` 检查。
 - 官方 TaCZ beta.1 用于菜单配装及游戏规则。原生 3D 改枪沙盒、TaCZ 权威爆头归因和命中前副作用拦截是历史配对补丁的能力，官方版不能靠配置开启。生产地图仍建议关闭 TaCZ 自身的碎玻璃、爆炸破坏与点燃选项，并先在测试地图验收。
+- **专服地图与性能推荐（由服主自行配置，插件不自动修改世界生成器）**：本模组面向专用枪战小游戏服务器，强烈建议使用**虚空超平坦存档**（仅保留大厅区域，其余为空地）并在服务端关闭原版生物自然生成（`/gamerule domobspawning false`）、天气变化与日夜循环，以获得最稳定的 TPS、最快的动态地图生成/清理速度以及最小的存档体积。
 - 只读套装预览使用官方 HologramLib，无需额外 DLL。它用原版替代图标和文字显示 TaCZ 装备的名称或 ID、数量及可识别的配件摘要，不能存取物品，不改动源箱或玩家背包。它不是 TaCZ 原生持枪模型预览，也不传输完整物品 NBT。
 - 如果反复重连时 LeviLamina 提示客户端缺少自定义数据包，彻底退出客户端再重连。背包快照会保留到恢复完成。
 - TaCZ 默认枪包和部分内置素材适用非商业、禁止演绎许可；商用服务器请先确认枪包、地图和其他素材各自的授权。

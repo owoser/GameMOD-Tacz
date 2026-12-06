@@ -1,0 +1,171 @@
+{
+  "schemaVersion": 1,
+  "title": "GameMOD-Tacz 专属功能物品定稿贴图库（套装 A · 战术军工像素风）",
+  "style": "tactical_military_pixel",
+  "namespace": "gamemod",
+  "format": "RGBA8",
+  "sizePx": 32,
+  "totalItems": 16,
+  "items": [
+    {
+      "id": "gamemod:lobby_hub",
+      "texture": "gamemod_lobby_hub.png",
+      "labelZh": "战局终端",
+      "slotRule": "大厅 · 槽0",
+      "usage": "打开房间大厅 / 建房 / 房间码",
+      "canDestroyInCreative": false,
+      "itemLock": "lock_in_slot",
+      "confirmOnUse": false
+    },
+    {
+      "id": "gamemod:gunsmith_kit",
+      "texture": "gamemod_gunsmith_kit.png",
+      "labelZh": "枪匠工具箱",
+      "slotRule": "大厅 · 槽1",
+      "usage": "打开可视化枪匠改枪台",
+      "canDestroyInCreative": false,
+      "itemLock": "lock_in_slot",
+      "confirmOnUse": false
+    },
+    {
+      "id": "gamemod:armory_shop",
+      "texture": "gamemod_armory_shop.png",
+      "labelZh": "军需补给卡",
+      "slotRule": "大厅 · 槽2",
+      "usage": "打开枪械商城与物资中心",
+      "canDestroyInCreative": false,
+      "itemLock": "lock_in_slot",
+      "confirmOnUse": false
+    },
+    {
+      "id": "gamemod:admin_panel",
+      "texture": "gamemod_admin_panel.png",
+      "labelZh": "管理员终端",
+      "slotRule": "大厅 · OP槽8",
+      "usage": "模板管理 / 大厅设置 / 军械库",
+      "canDestroyInCreative": false,
+      "itemLock": "lock_in_slot",
+      "confirmOnUse": false
+    },
+    {
+      "id": "gamemod:team_selector",
+      "texture": "gamemod_team_selector.png",
+      "labelZh": "阵营徽章",
+      "slotRule": "等待区 · 槽0",
+      "usage": "选择红队 / 蓝队 / 观战",
+      "canDestroyInCreative": false,
+      "itemLock": "lock_in_slot",
+      "confirmOnUse": false
+    },
+    {
+      "id": "gamemod:loadout_selector",
+      "texture": "gamemod_loadout_selector.png",
+      "labelZh": "战术配装板",
+      "slotRule": "等待区 · 槽1",
+      "usage": "选择预设套装 / 自定义方案",
+      "canDestroyInCreative": false,
+      "itemLock": "lock_in_slot",
+      "confirmOnUse": false
+    },
+    {
+      "id": "gamemod:ready_toggle",
+      "texture": "gamemod_ready_toggle.png",
+      "labelZh": "就绪开关",
+      "slotRule": "等待区 · 槽2",
+      "usage": "一键准备 / 取消准备",
+      "canDestroyInCreative": false,
+      "itemLock": "lock_in_slot",
+      "confirmOnUse": false
+    },
+    {
+      "id": "gamemod:host_console",
+      "texture": "gamemod_host_console.png",
+      "labelZh": "房主控制台",
+      "slotRule": "等待槽4 / 局内槽7",
+      "usage": "房主专属：密码/AI/破坏/踢人",
+      "canDestroyInCreative": false,
+      "itemLock": "lock_in_slot",
+      "confirmOnUse": false
+    },
+    {
+      "id": "gamemod:leave_room",
+      "texture": "gamemod_leave_room.png",
+      "labelZh": "撤离信标",
+      "slotRule": "等待/局内 · 槽8",
+      "usage": "二次确认防误触，退出返回大厅",
+      "canDestroyInCreative": false,
+      "itemLock": "lock_in_slot",
+      "confirmOnUse": true
+    },
+    {
+      "id": "gamemod:wand_bounds",
+      "texture": "gamemod_wand_bounds.png",
+      "labelZh": "区域框选仪",
+      "slotRule": "OP编辑 · 槽0",
+      "usage": "框选模板结构盒 / 大厅保护盒",
+      "canDestroyInCreative": false,
+      "itemLock": "lock_in_slot",
+      "confirmOnUse": false
+    },
+    {
+      "id": "gamemod:marker_gather",
+      "texture": "gamemod_marker_gather.png",
+      "labelZh": "集结标定仪",
+      "slotRule": "OP编辑 · 槽1",
+      "usage": "设置等待集结区 / 大厅出生点",
+      "canDestroyInCreative": false,
+      "itemLock": "lock_in_slot",
+      "confirmOnUse": false
+    },
+    {
+      "id": "gamemod:marker_red",
+      "texture": "gamemod_marker_red.png",
+      "labelZh": "红队标定仪",
+      "slotRule": "OP编辑 · 槽2",
+      "usage": "增删红队复活点池",
+      "canDestroyInCreative": false,
+      "itemLock": "lock_in_slot",
+      "confirmOnUse": false
+    },
+    {
+      "id": "gamemod:marker_blue",
+      "texture": "gamemod_marker_blue.png",
+      "labelZh": "蓝队标定仪",
+      "slotRule": "OP编辑 · 槽3",
+      "usage": "增删蓝队复活点池",
+      "canDestroyInCreative": false,
+      "itemLock": "lock_in_slot",
+      "confirmOnUse": false
+    },
+    {
+      "id": "gamemod:marker_objective",
+      "texture": "gamemod_marker_objective.png",
+      "labelZh": "目标标定仪",
+      "slotRule": "OP编辑 · 槽4",
+      "usage": "设占点 A/B/C、包点或 FFA 点",
+      "canDestroyInCreative": false,
+      "itemLock": "lock_in_slot",
+      "confirmOnUse": false
+    },
+    {
+      "id": "gamemod:setup_undo",
+      "texture": "gamemod_setup_undo.png",
+      "labelZh": "撤销操作器",
+      "slotRule": "OP编辑 · 槽7",
+      "usage": "撤销上一步选点操作",
+      "canDestroyInCreative": false,
+      "itemLock": "lock_in_slot",
+      "confirmOnUse": false
+    },
+    {
+      "id": "gamemod:setup_save",
+      "texture": "gamemod_setup_save.png",
+      "labelZh": "模板保存仪",
+      "slotRule": "OP编辑 · 槽8",
+      "usage": "校验并导出 .mcstructure 保存",
+      "canDestroyInCreative": false,
+      "itemLock": "lock_in_slot",
+      "confirmOnUse": false
+    }
+  ]
+}

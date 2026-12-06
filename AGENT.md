@@ -9,7 +9,7 @@
 ## 实现与数据
 
 - 游戏玩法及房间状态由服务端决定。新点位必须携带维度；跨房、跨维度和过期会话不能互相影响。库存替换前完成持久化快照；恢复失败时保留活动快照供排查，不删除记录来解除阻塞。校验 TaCZ 白名单和会话后才能写装备，不接受客户端提供的整份枪械标签。
-- 当前部署只采用官方前置：TaCZ-Bedrock 锁定 1.2.0-beta.1，beta.2 等正式 SDK 发布后再接入；上游 dev 只用于审查，反馈需当次授权；不构建、部署或维护私有 TaCZ 分支。原上游 `#1`（改枪前事件）与 `#2`（爆炸前置事件）由插件侧自行实现（`AttachmentLock` 封锁 + `ExplodeComponent::explode` 局部防炸 + `SetActorMotionPacket` 击退抑制）。全部玩家 UI、改枪（枪匠台）、选队、套装预览与局内 HUD 已确立由配套客户端全面接管，不再设计或维护箱子 UI（`IContainerMenu`）与表单 UI（`ll::form`），不维护 HologramLib 兼容分支、不额外部署私有 DLL；仓库早期服务端原型中遗留的箱子/表单代码待配套客户端底座落地时清理移除。
+- 当前部署只采用官方前置：TaCZ-Bedrock 锁定 1.2.0-beta.1，beta.2 等正式 SDK 发布后再接入；上游 dev 只用于审查，反馈需当次授权；不构建、部署或维护私有 TaCZ 分支。原上游 `#1`（改枪前事件）与 `#2`（爆炸前置事件）由插件侧自行实现（`AttachmentLock` 封锁 + `ExplodeComponent::explode` 局部防炸 + `Actor::$lerpMotion` 击退拦截，已提交 [LiteLDev/mcapi-requests#393](https://github.com/LiteLDev/mcapi-requests/issues/393)）。全部玩家 UI、改枪（枪匠台）、选队、套装预览与局内 HUD 已确立由配套客户端全面接管，不再设计或维护箱子 UI（`IContainerMenu`）与表单 UI（`ll::form`），不维护 HologramLib 兼容分支、不额外部署私有 DLL；仓库早期服务端原型中遗留的箱子/表单代码待配套客户端底座落地时清理移除。
 - `build/`、`bin/`、`.xmake/`、`compat/**/.stage/`、本机 `.dsh/`、运行数据库和测试数据不纳入源码变更。临时构建/调试日志写进 `build/logs/`；发行验收日志可按版本留档，完结后可清理重复日志。
 
 ## 验证与交付

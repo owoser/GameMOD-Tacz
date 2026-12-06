@@ -3,10 +3,10 @@
 ===E:/code/LL3/Plugins/Game/===
 .gitattributes[FV4T]: F:自动识别文本，并固定兼容补丁的换行与空白检查策略 | R:code:compat/tacz/Prepare-Provider.ps1,code:compat/hologramlib/build-native-preview.ps1 | A:* text=auto；compat/**/*.patch text eol=lf whitespace=-blank-at-eol | S:统一 diff 的单空格上下文行是 git apply 所需格式，不得当尾空白删除。
 .gitignore[FV4T]: F:隔离 Git 工作树中的构建、编辑器、测试和本机运行产物 | R:code:xmake.lua,code:AGENT.md | A:忽略根级 .xmake、build、bin、.dsh；忽略 E2E 输出、截图和日志；忽略 SQLite 主文件及 WAL/SHM 旁车 | S:-
-AGENT.md[SG7T]: F:规定官方依赖、SDK编号、全客户端UI与自研TaCZ防护路线、库存安全、发布授权与AOCI维护门禁 | R:code:AGENTS.md,code:README.md,code:docs/VERIFICATION.md,code:version.json | A:MCNAPI,Be.D.D.,aoci_maintain,AttachmentLock | S:缺必需MCNAPI停下收符号；不维护私有前置；上游dev仅审查、反馈发版须授权；全部UI/改枪/HUD由客户端接管，不再维护箱子与表单
+AGENT.md[SG7T]: F:规定官方依赖、SDK编号、全客户端UI与自研TaCZ防护路线、库存安全、发布授权与AOCI维护门禁 | R:code:AGENTS.md,code:README.md,code:docs/VERIFICATION.md,code:version.json | A:MCNAPI,Be.D.D.,aoci_maintain,AttachmentLock,Actor::$lerpMotion | S:缺必需MCNAPI停下提报(已申#393 Actor::$lerpMotion)；不维护私有前置；上游dev仅审查、反馈发版须授权；全UI/改枪/HUD由客户端接管，废弃箱子与表单
 AGENTS.md[SG8S]: F:为代理定义 AOCI 认知建立、刷新和维护的仓库接入规则，分离托管区块与项目约定 | R:code:AGENT.md | A:会话合同取 aoci_rules；请求完整认知用 aoci_overview；最终稳定后用 aoci_maintain，按当前批次提交 aoci_update_entry；初建和恢复遵从实时 Guide | S:已知压缩后旧认知与摘要不可复用：用新事件发起完整 context_compaction Overview，按游标读完，仅以新正文证明一次；交付验真不等于严格证明或治理对齐。维护不得自裁批次；剩余项从新 preimage 续领，证据不足不猜写。项目约定不得改写托管区；本机 MCP 只走项目级配置。
 CHANGELOG.md[SV4T]: F:记录从 TDM 测试版、1.0.0 历史发行到官方前置和新编号规则的改动 | R:code:version.json,code:README.md,code:docs/VERIFICATION.md | A:Unreleased,1.0.0,0.1.0 | S:-
-README.md[SU7T]: F:说明官方前置部署、建房、军械库与配装、玩家恢复以及构建验证 | R:code:compat/tacz/README.md,code:compat/hologramlib/README.md,code:docs/VERIFICATION.md,code:src/command/GameCommand.cpp,code:version.json | A:/game setlobby,/game kit,/game armory,/game go,/game loadout,xmake | S:新源码用官方前置，旧版替换 DLL 要停服恢复；预览为摘要，原生 3D 与权威爆头不开放
+README.md[SU7T]: F:说明官方前置部署、专服虚空图与禁生怪推荐、建房、军械库配装、玩家恢复及构建验证 | R:code:compat/tacz/README.md,code:compat/hologramlib/README.md,code:docs/VERIFICATION.md,code:src/command/GameCommand.cpp,code:version.json | A:/game setlobby,/game kit,/game armory,/game go,/game loadout,xmake | S:用官方前置，旧定制DLL须停服恢复；虚空超平坦与禁生怪仅作服主推荐不改世界生成器；预览为摘要，原生3D与权威爆头不开放
 manifest.json[FV6T]: F:提供 LeviLamina 原生服务端插件清单模板，声明 HologramLib 必需、tacz 可选 | R:code:xmake.lua,code:version.json,code:src/integration/HologramLibFacade.cpp,code:src/integration/TaczRuntimePolicy.cpp | A:name=${modName}；entry=${modFile}；version=${modVersion}；type=native；platform=server | S:源码模板不能直接部署；xmake 的构建后打包规则把它渲染成 bin/GameMOD-Tacz 下的清单，版本取自 version.json。可选依赖声明不是原生改枪 ABI 能力保证。
 version.json[FV5T]: F:记录主模组产物版本、目标 LeviLamina 版本及本 SDK 修订序号 | R:code:xmake.lua,code:manifest.json,code:AGENT.md | A:version,leviLaminaVersion,revision | S:末段等于 SDK 补丁×1000 加修订号；SDK 切换从 1 重新开始
 xmake.lua[OV7T]: F:使用指定服务端 SDK 编译 GameMOD 并渲染发布清单 | R:code:manifest.json,code:version.json,code:src/mod/MemoryOperators.cpp,code:third_party/hologramlib/include/hologramlib/HologramLib.h | A:llVersion,gamemod.modpacker,GameMOD-Tacz,LL_PLAT_S | S:依赖声明固定官方 26.60.13；打包校验 SDK 与版本记录一致并验证三段号，SQLite 用非系统包
@@ -23,7 +23,7 @@ README.md[SV7T]: F:说明官方 TaCZ 部署、私有兼容层退役及已反馈�
 RefitPolicyAbi.h[LE8T]: F:固定托管改枪决策和可选沙盒就绪查询的 x64 C ABI | R:code:compat/tacz/0001-managed-refit-policy.patch,code:compat/tacz/0003-native-sandbox-ingress.patch,code:src/integration/TaczRuntimePolicy.cpp | A:TaczRefitRequestV1、TaczRefitPolicyV1、TaczRefitReadyV1 | S:会话是无终止符的32位小写十六进制；清退须匹配 owner 与 generation 并等待在途事务
 
 ===E:/code/LL3/Plugins/Game/docs/===
-TECHNICAL_DESIGN.md[SG7L]: F:说明竞技插件分层、建房、四类对局、全配套客户端原生UI/枪匠/HUD与75枚定稿图标库、快照及TaCZ自研爆炸与锁枪方案 | R:code:README.md,code:docs/VERIFICATION.md,code:src/storage/PlayerSnapshotStore.cpp,code:compat/tacz/README.md,code:compat/hologramlib/README.md,code:xmake.lua | A:全配套客户端UI,房间状态机,MCNAPI门禁,M6–M9路线,TaCZ自研爆炸与锁枪方案,75枚定稿图标库 | S:全UI/改枪/HUD由客户端接管，废弃箱子与表单；强准入无回退；M6爆头接EntityHurtByGunEvent::Pre；原#1/#2自研(AttachmentLock+ExplodeComponent/SetActorMotionPacket)
+TECHNICAL_DESIGN.md[SG7L]: F:说明纯枪战专服架构、模板动态开房与优雅停服、16件定稿专属物品与状态门禁、中文i18n、内置Bot AI、全配套客户端UI/枪匠/HUD及TaCZ自研防护方案 | R:code:README.md,code:docs/VERIFICATION.md,code:resources/items/manifest.json,code:compat/tacz/README.md,code:compat/hologramlib/README.md,code:xmake.lua | A:全配套客户端UI,模板动态开房,16件gamemod定稿物品,6位房间码,优雅停服清理,中文i18n与状态门禁 | S:纯专服去普通背包快照，重启重连清包回大厅；定稿套装A禁破坏禁丢弃且幂等发放；局内全员槽8撤离信标(二次确认)，房主槽7控制台；指令强校验上下文；后台解析+主线程微批写块
 VERIFICATION.md[SQ7T]: F:分开记录官方依赖候选与历史 1.0.0 兼容 DLL 的验证结果 | R:code:README.md,code:version.json,code:compat/tacz/README.md,code:compat/hologramlib/README.md | A:26.60.13001,03,05,08,1.0.0 | S:官方组合通过 23 单测和 6 项端到端；旧 3D/爆头和完整 NBT 验证仅适用历史 DLL
 
 ===E:/code/LL3/Plugins/Game/src/armory/===
@@ -136,4 +136,7 @@ manifest.json[FU4L]: F:声明客户端正式定稿75枚64x64战地xCOD军工扁�
 
 ===E:/code/LL3/Plugins/Game/scripts/===
 generate_client_icons.py[XU4L]: F:以8倍超采样Alpha画布生成75枚客户端正式定稿战地xCOD军工风PNG图标（含主爆头kill_headshot）、清单及总览图 | R:code:resources/client/icons/manifest.json,code:docs/TECHNICAL_DESIGN.md | A:AlphaCanvas,ICONS,CATEGORIES,build_catalog_sheet,export_final_icons,main | S:单通道缩Alpha合并纯白防黑边；ring擦除保内实心；导出前清旧PNG与batch-*目录
+
+===E:/code/LL3/Plugins/Game/resources/items/===
+manifest.json[FU6S]: F:声明16件gamemod专属功能物品定稿清单(套装A战术军工像素风32x32)、槽位规则与安全属性 | R:code:docs/TECHNICAL_DESIGN.md | A:gamemod:lobby_hub,gamemod:host_console,gamemod:leave_room,gamemod:admin_panel,gamemod:wand_bounds,gamemod:setup_save | S:全16件均禁创造破坏(canDestroyInCreative=false)并锁槽(lock_in_slot)；leave_room启用confirmOnUse二次确认防误触；局内成员槽8撤离、房主槽7控制台+槽8撤离
 
