@@ -333,6 +333,8 @@ struct MatchRules {
     bool  equipTeamArmorMarker   = true;  // 佩戴不可脱下队色头盔识别阵营
     bool  allowExplosionDestroy  = false; // 本房有效爆炸破坏开关（受模板 allowExplosionDestroy 上限约束，默认关）
     bool  allowGlassBreak        = false; // 本房有效子弹碎玻璃开关（与爆炸破坏独立，受模板 allowGlassBreak 上限约束，默认关）
+    bool  allowSpectate          = true;  // 房主开关：是否允许其他玩家观战（开启时无视房间密码，关闭时禁止观战并清退现有观战者）
+    int   maxSpectators          = 16;    // 单房最大观战人数（独立于战斗 maxPlayers）
     int   botFillTarget          = 0;     // 内置假人自动补位目标总人数（0=关闭；真人中途加入优先顶替退出）
     std::string              defaultBotDifficulty = "normal"; // easy / normal / hard
     std::vector<std::string> botKitPool;  // 允许假人随机抽取的管理员预设套装 ID 列表（空=从全部启用 kits.json 抽取）
@@ -381,6 +383,7 @@ struct RoomPlayer {
     std::string xuid;
     std::string name;
     bool        isBot                  = false; // true=内置 SimulatedPlayer 战局假人（免快照、不写战绩/经济表）
+    bool        isSpectator            = false; // true=观战者（不占战斗席位、不计战绩/经济、对参战玩家隐身但观战者互见）
     std::string botDifficulty;         // easy / normal / hard（仅 isBot=true 有效）
     TeamId      team                   = TeamId::None;
     std::string activeLoadoutRef;      // "kit:<kitId>" 或 "custom:<slot1..5>"
@@ -1123,6 +1126,7 @@ CREATE TABLE IF NOT EXISTS match_history (
 | `/game list` | 聊天栏打印所有活跃动态房间、模式、人数、公开/密码状态与快捷加入提示（主要交互在配套客户端房间大厅完成） |
 | `/game create <templateId>` | 选择管理员发布的地图模板排队创建动态房间，实时推送排队名次与生成进度，完成后自动传送房主至等待区 |
 | `/game go <roomId\|roomName> [password]` | 加入指定活跃动态房间（密码房需校验密码）并传送至集结区 |
+| `/game spectate <roomId\|roomName\|6位房间码>` | 以观战模式进入允许观战的房间（**开启观战时无视房间密码、无视满员与开局进度**，关闭观战时拒绝） |
 | `/game code <6位房间码>` | **凭 6 位数字房间码直入房间**：无论房间是否设置密码，凭房主分享的 6 位房间码均可免密直接加入（仅当房主显式锁定「禁止其他真人加入（私密 AI 练枪）」时拒绝） |
 | `/game quit` | 退出当前房间，清空临时装备并统一传送回全局大厅 |
 | `/game ready` | 等待区内一键切换准备 / 取消准备（未选队或未选装时提示并自动呼出配套客户端对应面板） |
@@ -1532,7 +1536,8 @@ GameMOD-Tacz 是基于 LeviLamina + TaCZ-Bedrock 的枪战竞技小游戏服务�
 | 双端自定义包协商与收发 | `ll::network::PacketBase<T>`、`PacketHandlerBase`、`Packet::canSendTo` / `canSendToServer`、`sendTo` / `sendToServer` | `LLAPI` / `LLNDAPI` | 核心包声明 **`Optional = false`**（严格校验），保证未装配套客户端在连接阶段即被拒绝进服，不做任何降级回退 |
 | 传输层 RTT 与丢包采样 | `ll::service::getNetworkSystem()` → `NetworkSystem::getPeerForUser(NetworkIdentifier const&)` → `NetworkPeer::getNetworkStatus()` | `LLNDAPI` / `MCAPI` / 纯虚 | 不读取未导出的连接内部私有结构，且须判空 `NetworkPeer*` |
 | 模板箱采集入库（仅 OP 上架） | `Level::getDimension` → `Dimension::getBlockSourceFromMainChunkSource` → `BlockSource::getBlockEntity` → `BlockActor::_getMainComponent` → 组件的 `getContainer` | BDS SDK | 仅用于 `/game armory import-chest` 与 `/game kit create --from chest` 一次性采数；不对 BDS 对象使用 C++ RTTI；不写容器；不再用于箱子预览 |
-| 3D 选点 / 隐身 / 无红屏受击 | 启动时校验官方 `HologramLib.dll` 的 ABI 后调用纯虚接口（`IHologramText` / `IShapeDrawer` / `IPlayerVisibility` / `IActorEffect`），不依赖 `.lib` | 官方前置 DLL | `ILocatorBar` 已移除，严禁调用；**不再调用 `IContainerMenu` / `IContainerPreview` / `ISidebar` / `IBossBar`** |
+| 3D 选点 / 隐身 / 观战定向隐身 / 无红屏受击 | 启动时校验官方 `HologramLib.dll` 的 ABI 后调用纯虚接口（`IHologramText` / `IShapeDrawer` / `IPlayerVisibility` / `IViewOverride` / `IActorEffect`），不依赖 `.lib` | 官方前置 DLL | `ILocatorBar` 已移除，严禁调用；**`IPlayerVisibility::setHidden` 为全局隐藏，观战定向隐藏（参战者不可见、观战者互见）须使用 `IViewOverride::overrideEntity(..., EntityView{.hidden=true})`**；不再调用 `IContainerMenu` / `IContainerPreview` / `ISidebar` / `IBossBar` |
+| *(规划中)* 观战飞行、穿墙与防挡弹 | `Player::setAbility(AbilitiesIndex, bool)`（`MayFly` / `Flying` / `NoClip` / `Invulnerable` / 禁攻击交互）、`Actor::getAABB()` / `mBuiltInComponents->mAABBShapeComponent` | `LLAPI` / 公开组件 *(已核实 LL `26.60.13` 头文件)* | 不切原版 `GameType::Spectator`（否则隐藏快捷栏无法点击槽 8 撤离信标）；必须同步折叠 `AABBShapeComponent` 为 0 尺寸，避免 `TaCZ BulletSystem` 命中 `Adventure` 观战者成为隐形肉盾 |
 | 爆炸局部地形防炸/防点火 | `ExplodeComponent::explode(Actor&, Vec3 const&)`（读取/修改 `mBreaksBlocks`、`mCausesFire`、`mExplosionPower`） | `MCAPI` *(已核实 LL `26.60.13`)* | `ExplodeComponent::addAdditionalSaveData` / `readAdditionalSaveData` 为 `MCNAPI`，勿调用 |
 | 爆炸击退源头拦截（主方案） | `Actor::$lerpMotion(::Vec3 const&)`（`?$lerpMotion@Actor@@QEAAXAEBVVec3@@@Z`） | 已提 `MCNAPI` 导出申请（[LiteLDev/mcapi-requests#393](https://github.com/LiteLDev/mcapi-requests/issues/393)） | 待上游合并发版后直接 Hook；`Mob`/`Player`/`ServerPlayer` 均未重写该函数，1 个 Hook 即可从源头拦截且无需触碰 `sendMotionPacketIfNeeded` 或发包热路径 |
 | *(规划中)* 内置战局假人与 AI 补位 | `SimulatedPlayer::create` / `simulateDisconnect` / `simulateRespawn` / `simulateMoveToLocation` / `simulateLocalMove` / `simulateLookAt` / `simulateSetItem` / `simulateNavigateToLocation` / `simulateNavigateToEntity` / `simulateJump` / `simulateAttack` / `simulateUseItemInSlot`、`Actor::isSimulatedPlayer()` | `LLAPI` / `MCAPI` / `LLNDAPI` *(已核实 LL `26.60.13` 头文件)* | **`Player::$isSimulated()` 与 `SimulatedPlayer::$ctor` / `$aiStep` / `_addMoveComponent` 为 `MCNAPI`**，必须使用 `Actor::isSimulatedPlayer()` 与上述 `LLAPI`/`MCAPI` 接口 |
@@ -1647,7 +1652,7 @@ Android 端 LeviLamina/TaCZ 客户端支持及触屏专项验收取决于对应�
 
 | 界面模块 | 界面结构与核心交互 | 数据来源与安全约束 |
 | --- | --- | --- |
-| **玩家中心 (Player Center)** | 顶部导航 Tab：总览 / 房间大厅 / 个人战绩 / 排行榜 / 设置。<br>· **房间大厅**：卡片式展示房间模式（TDM/DOM/SND/FFA）、人数、阶段状态、当前地图与一键「加入房间 / 观战 / 退出」；<br>· **战绩与历史**：K/D/A、爆头率、胜率、最长连杀、最近 10 场对局及击杀点/竞技币余额；<br>· **本机设置**：FPS HUD 显示项、Kill Feed 位置、`Ping` 延迟条样式与热键绑定（无箱子/表单选项）。 | 战绩、房间与榜单来自 `PlayerCenterSyncPacket`；加入/退房经服务端校验并按现有快照安全流执行；客户端热键与显示开关存于客户端 `config/config.json`。 |
+| **玩家中心 (Player Center)** | 顶部导航 Tab：总览 / 房间大厅 / 个人战绩 / 排行榜 / 设置。<br>· **房间大厅**：卡片式展示动态房间模式（TDM/DOM/SND/FFA）、人数、阶段状态、当前地图、**观战状态徽章（`可观战 · N人` / `禁止观战`）**、6 位房间码输入框与选图开房入口；选中房间后提供明确双操作按钮——**「加入战斗」**与**「观看对局」**（开启观战时无论是否设密均可直接点击观看，关闭观战时置灰提示）；<br>· **战绩与历史**：K/D/A、爆头率、胜率、最长连杀、最近 10 场对局及击杀点/竞技币余额；<br>· **本机设置**：FPS HUD 显示项、Kill Feed 位置、`Ping` 延迟条样式与热键绑定（无箱子/表单选项）。 | 战绩、房间、观战状态与榜单来自 `PlayerCenterSyncPacket`；加入战斗与观战准入均由服务端权威校验；客户端热键与显示开关存于客户端 `config/config.json`。 |
 | **等待区中枢 & 套装预览 (Waiting Hub)** | 进入房间或点击槽 0 指南针呼出：<br>· **阵营选择与平衡**：红/蓝阵营徽章卡片、实时人数与一键选队；<br>· **出战方案与套装预览**：卡片浏览管理员预设套装与个人 1~5 号方案，展示主/副枪 2D 剪影、配件摘要与「手持 3D 检视」，一键直达枪匠台；<br>· **准备与退房**：大按钮切换准备/取消准备、实时显示倒计时与超时进度条。 | 操作经 `WaitingRoomActionPacket` 发送至服务端校验状态机与队伍平衡；不再依赖模板箱或 `IContainerMenu`。 |
 | **可视化枪匠改枪台 (Gunsmith)** | **三栏 COD 枪匠布局（唯一改枪入口）**：<br>· **左栏**：自定义方案 1~5 切换、改名、从预设模板克隆、裸枪新建、设为当前出战；主武器 / 副武器 / 近战 / 战术切换；<br>· **中栏**：当前枪械 6 大配件槽（瞄具 / 枪口 / 握把 / 枪托 / 扩容弹匣 / 镭射）卡片 + 右下角可检索白名单配件列表（已解锁高亮 / 未解锁显示所需击杀点或跳转商城）；<br>· **右栏**：调用 TaCZ 官方 SDK `AttachmentPropertyManager::computeGunSnapshot()` 绘制**实时属性对比条**（RPM、单发伤害、穿甲、爆头倍率、有效射程、弹速、开镜时间、重量、消音距离、实际弹容，绿色增益/红色减益）；<br>· **实时 3D 预览联动**：在**受保护全局大厅或等待区**打开「手持检视」时，服务端临时在槽 0 刷新一把**锁定不可改 (`setAttachmentLock(true)`)、无弹不可开火 (`GunShootEvent` 拦截)、带安全快照**的展示枪，关闭即还原原背包；无需发放任何实体配件物品。 | 白名单配件、兼容关系与方案保存 100% 由服务端 `WhitelistAuditor` 审核并存 SQLite；预览展示枪走既有快照保护与 `ArenaProtector`，0 刷配件漏洞。 |
 | **枪械商城 (Armory Shop)** | **分类货架 + 详情购买页**：<br>· 分类：主武器、副武器、近战、战术道具、战术配件、预设套装、补给物资；<br>· 支持按名称/口径/标签搜索、按价格排序、仅看可购买筛选；<br>· 商品卡片显示币种图标（击杀点 / 竞技币）、折扣/原价、前置条件（如需先解锁基础枪）、限购余量；<br>· 点击购买弹出二次确认（核对 `expectedUnitPrice` + `txNonce`），到账立即解锁对应枪械/配件或入账物资中心。 | 价格与上架目录完全由服务端 `data/shop.json` 权威下发；交易核验在服务端 SQLite 事务内执行。 |
@@ -2122,6 +2127,7 @@ flowchart LR
 | **等待区（`Waiting/Preparing/Countdown`）** | 全员（房主+成员） | 槽 8 | `gamemod:leave_room` | 撤离信标 | **触发二次确认弹窗（防误触）**，确认后安全退出当前房间返回大厅 |
 | **对局中（`InGame`）** | **普通成员** | **槽 8（末槽保留）** | `gamemod:leave_room` | 撤离信标 | 槽 0~7 留给 TaCZ 武器与战术装备；末槽保留撤离信标，**右键弹出二次确认防误触**，确认后中途退出并返回大厅 |
 | **对局中（`InGame`）** | **仅房主** | **槽 7 + 槽 8** | `gamemod:host_console`（槽 7）<br>`gamemod:leave_room`（槽 8） | **房主控制台（槽 7）**<br>**撤离信标（槽 8）** | 槽 0~6 留给 TaCZ 武器与战术装备；**槽 7 始终保留房主控制台**一键呼出房间配置，**槽 8 保留撤离信标**（点击二次确认防误触退出；房主退房时按顺位移交房主权限并同步更新新房主槽 7） |
+| **观战中（`RoomSpectating`）** | **观战玩家** | **槽 8（末槽保留）** | `gamemod:leave_room` | 撤离信标 | 保持 `Adventure` 模式完整显示物品栏（不切原版隐藏物品栏的旁观者模式）；飞行穿墙、无碰撞、对参战者隐身、观战者互见；右键槽 8 弹出二次确认退回大厅 |
 | **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 0 | `gamemod:wand_bounds` | 区域框选仪 | 左键角点 1 / 右键角点 2 框选模板结构包围盒或大厅 3D 保护盒 |
 | **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 1 | `gamemod:marker_gather` | 集结标定仪 | 右键设置等待集结区或全局大厅出生点（记录维度与朝向） |
 | **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 2 | `gamemod:marker_red` | 红队标定仪 | 右键追加红队出生点；潜行右键删除最近点位 |
@@ -2146,7 +2152,7 @@ flowchart LR
    - **禁破坏方块**：物品行为包声明 `"minecraft:can_destroy_in_creative": false`，同时服务端在 `PlayerDestroyBlockEvent` 与 `Level::$destroyBlock` 拦截一切手持 `gamemod:*` 物品的破坏行为；
    - **禁丢弃与转移**：物品写入基岩版原生 `minecraft:item_lock: lock_in_slot`，并在服务端叠加 `Player::$drop`、`ItemStackRequestActionHandler::_handleRemove` 与容器交互拦截，以及死亡清空不掉落。
 2. **单一真相幂等发包（`PlayerStateReconciler::syncInventoryForState`，杜绝重复/错发/残留）**：
-   - 定义玩家权威状态枚举：`Lobby` / `RoomWaiting` / `RoomInGame` / `RoomRespawnWait` / `AdminSetup`。
+   - 定义玩家权威状态枚举：`Lobby` / `RoomWaiting` / `RoomInGame` / `RoomRespawnWait` / `RoomSpectating` / `AdminSetup`。
    - **任何状态切换或身份变更**（登录、重启重连、进房、开局、复活、**房主退房权限移交**、OP 权限变更、进入/退出模板编辑）均走同一幂等函数：先彻底清空所有 `gamemod:*`（非 `InGame` 时清空整包），再按当前权威状态与身份精确写入固定槽位——**绝不可能出现重复获得两份工具、非房主残留房主控制台、或崩服重连留在半空/带着上局武器回到大厅的情况**。
    - **关服 / 崩溃重启恢复铁律**：玩家在服务器重启后首次进服（`PlayerJoinEvent`），强制执行 `resetToLobby()`：清空背包与状态 → 按大厅身份重发工具栏 → **立即传送至全局大厅 `globalLobby.spawn`**。
 3. **指令与物品交互的严格上下文门禁（`CommandContextGuard`）**：
@@ -2165,3 +2171,38 @@ flowchart LR
 2. **双端 `i18n` 体系**：
    - **服务端（`ll::i18n::I18n`）**：内置 `lang/zh_CN.json`（默认简体中文）与 `lang/en_US.json`，覆盖所有指令注释、报错提示、进度播报、优雅停服日志与房间提示，支持根据玩家客户端语言或全局 `config.language` 动态翻译；
    - **客户端 / 资源包（`texts/zh_CN.lang`、`texts/en_US.lang`）**：所有 `gamemod:*` 专属物品名称与 Lore、配套客户端界面文案均通过本地化键渲染，避免硬编码单语种字符串。
+
+---
+
+### 17.5 房间观战系统（`SpectatorService`）
+
+#### 1) 房主控制权与准入规则
+- **创建与局内可切开关（`rules.allowSpectate`）**：
+  - 房主创建房间时可选「允许观战」（默认开）或「禁止观战」，并在等待区 / 局内槽 7 房主控制台随时切换；
+  - **开启观战**：**无论该房间是否设置密码**、无论房间是否满员或已开局，大厅内任意玩家均可直接进入观看对局；
+  - **禁止观战**：拒绝一切观战进入请求；若房主中途将观战由开改为关，服务端立即将房内当前所有观战者友好清退回全局大厅并提示「房主已关闭本房观战」。
+- **大厅展示与双操作入口**：
+  - 房间大厅卡片实时显示观战状态徽章（如 `§a可观战 (2)` 或 `§7禁止观战`）；
+  - 玩家选中房间后呈现明确双入口按钮：**「加入战斗」** 与 **「观看对局」**（禁止观战时「观看对局」置灰禁用；同步保留 `/game spectate <room|6位码>` 指令）。
+
+#### 2) 观战形态实现（保留物品栏 + 飞行穿墙 + 无碰撞 + 绝不挡子弹）
+- **保留物品栏（禁止切换原版 `GameType::Spectator`）**：
+  - 基岩版原版旁观者模式会强制隐藏快捷栏导致无法点击槽 8 撤离信标。因此观战者保持 **`GameType::Adventure`**，快捷栏完整可见，**槽 8 固定保留锁定不可丢弃、带二次确认防误触的 `gamemod:leave_room`（撤离信标）**。
+- **飞行 + 取消方块碰撞箱（穿墙畅通无阻）**：
+  - 调用已核实的 **`LLAPI Player::setAbility(::AbilitiesIndex, bool)`** 下发能力位：
+    - 开启：`MayFly = true`、`Flying = true`、`NoClip = true`（穿墙穿地无阻挡）、`Invulnerable = true`；
+    - 关闭：`AttackMobs = false`、`AttackPlayers = false`、`Build = false`、`Mine = false`、`DoorsAndSwitches = false`、`OpenContainers = false`。
+- **取消实体碰撞箱 + 防 TaCZ 隐形挡子弹（关键避坑）**：
+  - 经核实 TaCZ `dev` `BulletSystem.cpp:395,539`，子弹命中扫描依赖 `candidate.isSpectator()` 与 `player.getAABB()`（即 `mBuiltInComponents->mAABBShapeComponent->mAABB`）。由于观战者为保留快捷栏维持 `Adventure` 模式，若不收起碰撞箱，观战者飞过火线时会拦截子弹成为「隐形防弹盾」；
+  - 因此观战期间服务端同步折叠观战者的 `AABBShapeComponent`（`mBBDim = {0.0f, 0.0f}`、零体积 `mAABB`）并禁拾取、禁触发机关/压力板、禁计入 DOM 占点与 SND 拆装包；退出观战时立即恢复标准玩家尺寸（`0.6 × 1.8`）与默认大厅能力位。
+- **防跨房偷窥与完整清场**：
+  - 限制观战者飞行活动盒体在当前房间 `ArenaBounds` 适度外扩范围内（如各方向 `+24` 格），禁止飞越 `300` 格间距闯入其他动态房间；
+  - 观战者不占战斗席位（受独立 `maxSpectators` 约束，默认 `16`）、不计战绩与经济奖励；对局结束、房间解散或优雅停服时，所有观战者自动退出观战态、恢复可见性与能力位并统一传送回全局大厅。
+
+#### 3) 定向可见性隔离（对战玩家不可见，观战者互相可见）
+- **关键技术核查（为什么不能只调 `IPlayerVisibility::setHidden`）**：
+  - 经核查 `HologramLib.h:973-985`，`IPlayerVisibility::setHidden(playerName, true)` 是**全局隐藏**（会把该观战者对**所有其他玩家**隐藏，导致观战者之间也互相看不见）。
+- **正解：HologramLib `IViewOverride` 定向隐藏 + 配套客户端协同**：
+  - 利用同一前置库 HologramLib 的 **`IViewOverride::overrideEntity(combatantName, spectatorUniqueId, EntityView{.hidden = true})`**（`HologramLib.h:1038-1058`），仅对房内所有**对战玩家**隐藏每位观战者；
+  - 观战者彼此之间不施加隐藏覆盖，**天然互相完全可见**（并统一显示 `§7[观战]` 头顶前缀以便辨识）；
+  - 观战者进退、新战斗玩家中途加入（JIP）或对局结束时，`SpectatorService` 自动增量调用 `overrideEntity` / `clearEntity` 维护矩阵并释放全部覆盖；同时强准入配套客户端在本地渲染层做二次兜底过滤，确保参战视角 0 泄露。
