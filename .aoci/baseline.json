@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-05T03:43:23Z",
-  "updated_at": "2026-12-05T11:21:59Z",
+  "updated_at": "2026-12-06T04:21:00Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -17,9 +17,9 @@
     },
     "AGENT.md": {
       "role": "index",
-      "sha256": "51d896709cdd3bc45eda6e0b0d141b80d486fe5c5e97aca4adc92c7f20bc5318",
-      "size": 4276,
-      "normalized_sha256": "51d896709cdd3bc45eda6e0b0d141b80d486fe5c5e97aca4adc92c7f20bc5318"
+      "sha256": "b228235ed1b3f5c3522a07cb08a8003d1918e10d15926c82d530bbcb7a31d23b",
+      "size": 4515,
+      "normalized_sha256": "b228235ed1b3f5c3522a07cb08a8003d1918e10d15926c82d530bbcb7a31d23b"
     },
     "AGENTS.md": {
       "role": "index",
@@ -41,9 +41,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "4a9f255eea0043d6fe77570768682e6eb5c39e46477d3e89e6668cd4a06e369a",
-      "size": 43924,
-      "normalized_sha256": "4a9f255eea0043d6fe77570768682e6eb5c39e46477d3e89e6668cd4a06e369a"
+      "sha256": "4124a495d77a1b4300eccca6791d5c0913429aa878272da9387f68ab1deb6dba",
+      "size": 44899,
+      "normalized_sha256": "4124a495d77a1b4300eccca6791d5c0913429aa878272da9387f68ab1deb6dba"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -143,9 +143,9 @@
     },
     "docs/TECHNICAL_DESIGN.md": {
       "role": "index",
-      "sha256": "ee4a3bbde63bab30ece107fdc7687a1ec14dc22a7d7a7c75bf6177a93708577b",
-      "size": 132926,
-      "normalized_sha256": "ee4a3bbde63bab30ece107fdc7687a1ec14dc22a7d7a7c75bf6177a93708577b"
+      "sha256": "62f093cd4bb80077c71b003978dc1c32dcb511098ef725c62fd1c98ed4ca0f94",
+      "size": 143759,
+      "normalized_sha256": "62f093cd4bb80077c71b003978dc1c32dcb511098ef725c62fd1c98ed4ca0f94"
     },
     "docs/VERIFICATION.md": {
       "role": "index",
@@ -158,6 +158,30 @@
       "sha256": "3ad917ff04e16dccdce7095cb2feff624a7098cf9e15be4b892d37e431b510d0",
       "size": 398,
       "normalized_sha256": "3ad917ff04e16dccdce7095cb2feff624a7098cf9e15be4b892d37e431b510d0"
+    },
+    "resources/client/icons/batch-01/manifest.json": {
+      "role": "index",
+      "sha256": "c7c2a9ea9151912704674e6d0582a8e7c05edd4cfb8914e7491c2223c1584880",
+      "size": 16580,
+      "normalized_sha256": "173b1e594cb8ba165a915d5c2e7a98ff3052859545eeff66185ee86c0e5f459f"
+    },
+    "resources/client/icons/batch-02/manifest.json": {
+      "role": "index",
+      "sha256": "ab6f31d2a6e012c9729523503012543afdc5caf24e35bc800b7b8cf008b61e77",
+      "size": 19621,
+      "normalized_sha256": "28719c5427f1cc0e9f84771fe86c23d2be9c6464cc0b5177616221945d7a62f8"
+    },
+    "resources/client/icons/manifest.json": {
+      "role": "index",
+      "sha256": "0f011650b50fda1bda7414874032295b04d936946d66b2c8a866688d61698981",
+      "size": 26414,
+      "normalized_sha256": "61b776256bea5e4202843f11e25cba2ffaa26316a43802c9d963efa4064ec1b5"
+    },
+    "scripts/generate_client_icons.py": {
+      "role": "index",
+      "sha256": "e3b52a72477767401d081a845012fd13c8c5feb40c4e17f0ca0e9e5dc85c9963",
+      "size": 77952,
+      "normalized_sha256": "e3b52a72477767401d081a845012fd13c8c5feb40c4e17f0ca0e9e5dc85c9963"
     },
     "src/armory/ArmoryManager.cpp": {
       "role": "index",

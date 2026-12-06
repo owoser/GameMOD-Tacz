@@ -3,7 +3,7 @@
 ===E:/code/LL3/Plugins/Game/===
 .gitattributes[FV4T]: F:自动识别文本，并固定兼容补丁的换行与空白检查策略 | R:code:compat/tacz/Prepare-Provider.ps1,code:compat/hologramlib/build-native-preview.ps1 | A:* text=auto；compat/**/*.patch text eol=lf whitespace=-blank-at-eol | S:统一 diff 的单空格上下文行是 git apply 所需格式，不得当尾空白删除。
 .gitignore[FV4T]: F:隔离 Git 工作树中的构建、编辑器、测试和本机运行产物 | R:code:xmake.lua,code:AGENT.md | A:忽略根级 .xmake、build、bin、.dsh；忽略 E2E 输出、截图和日志；忽略 SQLite 主文件及 WAL/SHM 旁车 | S:-
-AGENT.md[SG7T]: F:规定官方依赖、SDK 编号、库存安全、发布授权和增量维护的项目门禁 | R:code:AGENTS.md,code:README.md,code:docs/VERIFICATION.md,code:version.json | A:MCNAPI,Be.D.D.,aoci_maintain | S:缺必需 MCNAPI 时停下收集修饰符号；不维护私有前置。上游 dev 只供审查，提交反馈和发版需当次授权
+AGENT.md[SG7T]: F:规定官方依赖、SDK编号、全客户端UI与自研TaCZ防护路线、库存安全、发布授权与AOCI维护门禁 | R:code:AGENTS.md,code:README.md,code:docs/VERIFICATION.md,code:version.json | A:MCNAPI,Be.D.D.,aoci_maintain,AttachmentLock | S:缺必需MCNAPI停下收符号；不维护私有前置；上游dev仅审查、反馈发版须授权；全部UI/改枪/HUD由客户端接管，不再维护箱子与表单
 AGENTS.md[SG8S]: F:为代理定义 AOCI 认知建立、刷新和维护的仓库接入规则，分离托管区块与项目约定 | R:code:AGENT.md | A:会话合同取 aoci_rules；请求完整认知用 aoci_overview；最终稳定后用 aoci_maintain，按当前批次提交 aoci_update_entry；初建和恢复遵从实时 Guide | S:已知压缩后旧认知与摘要不可复用：用新事件发起完整 context_compaction Overview，按游标读完，仅以新正文证明一次；交付验真不等于严格证明或治理对齐。维护不得自裁批次；剩余项从新 preimage 续领，证据不足不猜写。项目约定不得改写托管区；本机 MCP 只走项目级配置。
 CHANGELOG.md[SV4T]: F:记录从 TDM 测试版、1.0.0 历史发行到官方前置和新编号规则的改动 | R:code:version.json,code:README.md,code:docs/VERIFICATION.md | A:Unreleased,1.0.0,0.1.0 | S:-
 README.md[SU7T]: F:说明官方前置部署、建房、军械库与配装、玩家恢复以及构建验证 | R:code:compat/tacz/README.md,code:compat/hologramlib/README.md,code:docs/VERIFICATION.md,code:src/command/GameCommand.cpp,code:version.json | A:/game setlobby,/game kit,/game armory,/game go,/game loadout,xmake | S:新源码用官方前置，旧版替换 DLL 要停服恢复；预览为摘要，原生 3D 与权威爆头不开放
@@ -23,7 +23,7 @@ README.md[SV7T]: F:说明官方 TaCZ 部署、私有兼容层退役及已反馈�
 RefitPolicyAbi.h[LE8T]: F:固定托管改枪决策和可选沙盒就绪查询的 x64 C ABI | R:code:compat/tacz/0001-managed-refit-policy.patch,code:compat/tacz/0003-native-sandbox-ingress.patch,code:src/integration/TaczRuntimePolicy.cpp | A:TaczRefitRequestV1、TaczRefitPolicyV1、TaczRefitReadyV1 | S:会话是无终止符的32位小写十六进制；清退须匹配 owner 与 generation 并等待在途事务
 
 ===E:/code/LL3/Plugins/Game/docs/===
-TECHNICAL_DESIGN.md[SG7L]: F:说明竞技插件分层、建房、四类对局、配装、预览、快照、测试及双端配套客户端、强准入与RTT架构 | R:code:README.md,code:docs/VERIFICATION.md,code:src/storage/PlayerSnapshotStore.cpp,code:compat/tacz/README.md,code:compat/hologramlib/README.md,code:xmake.lua | A:配套客户端强准入,房间状态机,MCNAPI门禁,M6–M9路线,商城/枪匠/HUD/KillFeed剪影/Ping展示 | S:第14节仅作演进规划不作运行契约；M7+强制Optional=false拒入未装客户端不做回退，客户端零信任，游戏内延迟显示Ping；KillFeed在beta.1复用gunpacks的hud贴图，M6爆头须接EntityHurtByGunEvent::Pre而非只听Kill事件
+TECHNICAL_DESIGN.md[SG7L]: F:说明竞技插件分层、建房、四类对局、全配套客户端原生UI/枪匠/HUD与75枚定稿图标库、快照及TaCZ自研爆炸与锁枪方案 | R:code:README.md,code:docs/VERIFICATION.md,code:src/storage/PlayerSnapshotStore.cpp,code:compat/tacz/README.md,code:compat/hologramlib/README.md,code:xmake.lua | A:全配套客户端UI,房间状态机,MCNAPI门禁,M6–M9路线,TaCZ自研爆炸与锁枪方案,75枚定稿图标库 | S:全UI/改枪/HUD由客户端接管，废弃箱子与表单；强准入无回退；M6爆头接EntityHurtByGunEvent::Pre；原#1/#2自研(AttachmentLock+ExplodeComponent/SetActorMotionPacket)
 VERIFICATION.md[SQ7T]: F:分开记录官方依赖候选与历史 1.0.0 兼容 DLL 的验证结果 | R:code:README.md,code:version.json,code:compat/tacz/README.md,code:compat/hologramlib/README.md | A:26.60.13001,03,05,08,1.0.0 | S:官方组合通过 23 单测和 6 项端到端；旧 3D/爆头和完整 NBT 验证仅适用历史 DLL
 
 ===E:/code/LL3/Plugins/Game/src/armory/===
@@ -130,3 +130,10 @@ LICENSE[SV4T]: F:保留 vendored HologramLib 接口的版权和双许可边界 |
 ===E:/code/LL3/Plugins/Game/third_party/hologramlib/include/hologramlib/===
 AbiCompat.h[LE6T]: F:为 HologramLib 尾部虚接口提供版本检查和可降级访问器 | R:code:third_party/hologramlib/include/hologramlib/HologramLib.h,code:src/integration/HologramLibFacade.cpp | A:atLeast,kAbiCurrent,HOLOGLIB_ABI_ACCESSOR,containerPreview | S:尾部 getter 统一按当前 API 门槛，旧运行时及异常都返回空
 HologramLib.h[LE8L]: F:声明前置库接口布局、菜单与预览对象、HUD 和可扩展虚方法 | R:code:third_party/hologramlib/include/hologramlib/AbiCompat.h,code:src/integration/HologramLibFacade.cpp,code:compat/hologramlib/native-preview-v26.60.8.patch | A:IHologramLib,IContainerMenu,IContainerPreview,HOLOGLIB_API_VERSION,HOLOGLIB_ABI_STAMP | S:API 0x012B00、stamp 2；定位栏原槽 27 与 32 为保留位，不删槽或重排虚表
+
+===E:/code/LL3/Plugins/Game/resources/client/icons/===
+manifest.json[FU4L]: F:声明客户端正式定稿75枚64x64战地xCOD军工扁平剪影图标清单（主爆头定稿kill_headshot弹道穿颅）与默认配色 | R:code:scripts/generate_client_icons.py,code:docs/TECHNICAL_DESIGN.md | A:schemaVersion,style,headshotIcon,totalIcons,icons,defaultTint | S:全部PNG为纯白直通Alpha遮罩（RGB=255）供染色；由generate_client_icons.py重建，勿手改
+
+===E:/code/LL3/Plugins/Game/scripts/===
+generate_client_icons.py[XU4L]: F:以8倍超采样Alpha画布生成75枚客户端正式定稿战地xCOD军工风PNG图标（含主爆头kill_headshot）、清单及总览图 | R:code:resources/client/icons/manifest.json,code:docs/TECHNICAL_DESIGN.md | A:AlphaCanvas,ICONS,CATEGORIES,build_catalog_sheet,export_final_icons,main | S:单通道缩Alpha合并纯白防黑边；ring擦除保内实心；导出前清旧PNG与batch-*目录
+
