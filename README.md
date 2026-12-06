@@ -13,7 +13,7 @@
 
 | 模块 | 核心设计（定稿规范） |
 | --- | --- |
-| **地图模板动态开房** | 彻底替代静态常驻房间。服主保存相对坐标地图模板（`.mcstructure` + `.json`）；玩家随时选图排队建房，由固定槽位网格池自动分配（两房净距 `≥ 300` 格、避开大厅排除区）。后台工作线程负责结构读写/NBT 解析/过滤空气，主线程按毫秒时间片微批写块（MSPT 自适应降速，硬保 20 TPS）。支持**同图热复用缓存（默认，3~5 分钟秒开 + 脏块精准还原）**与**立刻拆除**双策略。 |
+| **地图模板动态开房** | 彻底替代静态常驻房间。服主保存相对坐标地图模板（基于 [Cascatelle/StructGenPack](https://github.com/Cascatelle/StructGenPack) 高压缩 `.sgpk` + `.json`，兼容 `.mcstructure` 导入）；玩家随时选图排队建房，由固定槽位网格池自动分配（默认生成在**距大厅 `3000` 格开外**，且两房净距 **`≥ 600` 格**，严格大于 URDE 512 格上限）。后台工作线程经 `sgpk::Reader` 解码并跳过空气，主线程按毫秒时间片微批写块（MSPT 自适应降速，硬保 20 TPS）。支持**同图热复用缓存（默认，3~5 分钟秒开 + 脏块精准还原）**与**立刻拆除**双策略。 |
 | **6 位房间码与房主控制** | 每个动态房间生成唯一 **6 位纯数字房间码**，无论房间是否设密均可凭码免密直入（私密 AI 练枪房除外）。房主可配置密码、访问权限、模式、AI 假人数量与难度（支持 1v5 等非对称练枪）、爆炸破坏与碎玻璃独立开关（严格受管理员模板上限约束）。 |
 | **房间观战系统** | 房主建房及局内可随时开关「允许观战 / 禁止观战」，房间大厅实时展示观战状态并提供 **「加入战斗」 / 「观看对局」** 双按钮。开启观战时**无视房间密码与满员状态**直入观看；观战者保持 `Adventure` 完整物品栏（槽 8 保留撤离信标）、飞行穿墙无碰撞、折叠碰撞箱绝不挡 TaCZ 子弹，并通过 HologramLib `IViewOverride` 实现**参战者不可见、观战者互相可见**。 |
 | **内置 AI 假人补位** | 基于 BDS 原生 `SimulatedPlayer`（及 `TaCZ beta.2+` 官方 `IGunOperator`）内置轻量 `BotManager`，零第三方假人插件依赖。支持手动投放、自动补位、真人中途加入优先顶替退出，以及从管理员预设套装池随机抽装；单人/私密 AI 练枪房**不计入全服战绩榜与经济奖励**。 |
@@ -34,14 +34,16 @@
 | **LeviLamina** | [26.60.13](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.13) | 服务端 + 客户端 | 服务端与客户端分别按对应 `target_type` 构建 |
 | **HologramLib** | 官方 [26.60.8](https://ieckseyr.github.io/HologramLib/abi/levilamina/) | 服务端 | 用于 OP 选点 3D 可视化、复活隐身、观战定向隐身（`IViewOverride`）与受击表现；不用于箱子/侧边栏 UI |
 | **TaCZ-Bedrock** | 当前基线：官方 [1.2.0-beta.1](https://github.com/MRUIAW/TACZ-Bedrock)<br>演进目标：含正式 C++ SDK 的 `beta.2+` | 服务端 + 客户端 | 需双端同步一致的枪包；不维护私有 TaCZ 分支 |
-| **URDE** | `1.1.0` | 服务端 + 客户端 | TaCZ-Bedrock 官方前置 |
+| **URDE** | `1.1.0` | 服务端 + 客户端 | TaCZ-Bedrock 官方前置（支持最高 512 格远距实体渲染/同步且不拉高 `tick-distance`） |
+| **StructGenPack (`SGPK`)** | `v1.1.0`（静态库 `sgpk.lib`，MIT 授权接入） | 服务端（静态链接） | 零 BDS 依赖的高性能 `.sgpk` 结构编解码库（[Cascatelle/StructGenPack](https://github.com/Cascatelle/StructGenPack)） |
 | **GameMOD-Tacz** | 服务端 + 配套客户端（同仓同步版本） | **服务端 + 客户端（强制）** | 客户端强制准入，不提供无客户端回退 |
 
 ### 部署与运维注意事项
 
 - **专服存档与性能强烈推荐（由服主自行配置，插件不自动修改世界生成器）**：
   - 强烈建议使用**虚空超平坦存档**（仅保留全局大厅岛屿，其余为空地），以获得最快的动态地图生成/清理速度与最小的 LevelDB 存档体积；
-  - 建议在专服关闭原版生物自然生成（`/gamerule domobspawning false`）、天气变化与日夜循环，避免实体占用主线程拉低 TPS。
+  - 建议在专服关闭原版生物自然生成（`/gamerule domobspawning false`）、天气变化与日夜循环，避免实体占用主线程拉低 TPS；
+  - **模拟距离与远距狙击最优配置**：在 `server.properties` 中保持 **`tick-distance = 4`（最低 CPU 损耗）** 与 `view-distance = 12~16`（覆盖单张地图跨度）；配合双端官方 `URDE`（最高 512 格实体同步与渲染）及动态房间 `≥ 600` 格边界净距，既可低开销远距狙击，又能彻底隔绝相邻房间的实体包泄漏。
 - **安装与更新**：
   - 将构建好的服务端模组目录放入 `mods/`，客户端配套模组同步安装至玩家端（发布版本见 [GitHub Releases](https://github.com/owoser/GameMOD-Tacz/releases)）；
   - 更新前务必备份世界与 `plugins/GameMOD-Tacz/config/`、`data/`，不要热卸载 DLL；停服推荐直接使用 `stop` 或 `/gamestop`，等待动态地图清理完成后自动退出。
@@ -63,7 +65,7 @@
 3. **制作与发布地图模板**：
    - 在模板制作区执行 `/game template create <templateId> <展示名> <支持模式...>`，手持专属 `gamemod:*` 编辑工具（不可破坏方块、不可丢弃）框选建筑包围盒，标注相对集结区、红/蓝/中立出生点与模式目标点；
    - 通过 `/game template set <templateId> allowExplosionDestroy|allowGlassBreak true|false` 设定该模板允许房主开启的破坏能力上限；
-   - 执行 `/game save` 自动导出标准小端序 `.mcstructure` 并换算相对坐标落盘。
+   - 执行 `/game save` 自动通过 `StructGenPack` 导出高压缩 `.sgpk` 模板存档并换算相对坐标落盘（外部 `.mcstructure` 亦可一键导入转存）。
 
 | 模式 | 模板点位要求 | 核心玩法 |
 | --- | --- | --- |

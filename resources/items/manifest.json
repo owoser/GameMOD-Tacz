@@ -162,7 +162,7 @@
       "texture": "gamemod_setup_save.png",
       "labelZh": "模板保存仪",
       "slotRule": "OP编辑 · 槽8",
-      "usage": "校验并导出 .mcstructure 保存",
+      "usage": "校验并导出 .sgpk 保存",
       "canDestroyInCreative": false,
       "itemLock": "lock_in_slot",
       "confirmOnUse": false

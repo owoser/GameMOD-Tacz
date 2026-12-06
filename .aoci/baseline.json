@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-05T03:43:23Z",
-  "updated_at": "2026-12-06T17:10:43Z",
+  "updated_at": "2026-12-06T19:57:07Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -35,15 +35,15 @@
     },
     "README.md": {
       "role": "index",
-      "sha256": "77d57c60b4f16d87f5583cf60088f5f71a64462e7df45e656aa8784a0e42aaec",
-      "size": 11416,
-      "normalized_sha256": "77d57c60b4f16d87f5583cf60088f5f71a64462e7df45e656aa8784a0e42aaec"
+      "sha256": "b734ed866942ed824cee2ebedb8dcdd9b00f5d7c5c2216b774e35c1717dc9412",
+      "size": 12378,
+      "normalized_sha256": "b734ed866942ed824cee2ebedb8dcdd9b00f5d7c5c2216b774e35c1717dc9412"
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "0e4cbab11c94d585d721a4ba6292c0d0dc72419e3c7bbb5d96b67ab073ffcb98",
-      "size": 45659,
-      "normalized_sha256": "0e4cbab11c94d585d721a4ba6292c0d0dc72419e3c7bbb5d96b67ab073ffcb98"
+      "sha256": "6723c30a3099d5ab33e268a680ccea9952ddb7e82f18926f66aab3a9e00e14d8",
+      "size": 45616,
+      "normalized_sha256": "6723c30a3099d5ab33e268a680ccea9952ddb7e82f18926f66aab3a9e00e14d8"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -143,9 +143,9 @@
     },
     "docs/TECHNICAL_DESIGN.md": {
       "role": "index",
-      "sha256": "ecfd6c449a6566fa77e19201f4cabf2a63507fd97d70c415316733e769e74984",
-      "size": 193532,
-      "normalized_sha256": "ecfd6c449a6566fa77e19201f4cabf2a63507fd97d70c415316733e769e74984"
+      "sha256": "bbd8de3b1d65382d73de78a8694c3bd81e3b40683eec318048fdcd80e3a7dc65",
+      "size": 196759,
+      "normalized_sha256": "bbd8de3b1d65382d73de78a8694c3bd81e3b40683eec318048fdcd80e3a7dc65"
     },
     "docs/VERIFICATION.md": {
       "role": "index",
@@ -179,9 +179,9 @@
     },
     "resources/items/manifest.json": {
       "role": "index",
-      "sha256": "afadf5dab85b82e47ea5161d853a8b71ab9869d9b5185385218d2116a720493c",
-      "size": 5533,
-      "normalized_sha256": "b70b6de640e371d212ac860d6defeca624fc3d5ef9ba285d916cd365cb6a6d53"
+      "sha256": "bb0a29103d960485a07ab61d6b9b113376f639944fa9e8d2b2430ec499d11107",
+      "size": 5526,
+      "normalized_sha256": "cbcf3901c2d3ef6de14699749d701d15242a7c24dff359bf3bdf94b472a15c8b"
     },
     "scripts/generate_client_icons.py": {
       "role": "index",

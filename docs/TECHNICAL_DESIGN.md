@@ -40,8 +40,8 @@
    - **普通玩家全面移除 `PlayerSnapshotStore` 原背包快照与高频 SQLite 同步刷盘**：玩家进入大厅统一发放固定大厅快捷栏，进房发战局装备，退房、结算或断线重连直接清空并传回全局大厅重发大厅工具栏（仅 OP 进入大厅/模板编辑会话时保留轻量内存态或创造模式保护）。
    - 全服默认关闭原版生物生成、饥饿消耗、火焰蔓延与非对局 PvP/方块交互；玩法支持团队死斗（`td`）、据点争夺（`dom`）、爆破（`snd`）、个人死斗（`ffa`）。
 2. **模板动态开房彻底替代静态常驻房间**：
-   - 服主不再需要提前手动摆放多份重复静态房间，只需制作一次**相对坐标地图模板**（`.mcstructure` + `.json` 点位/规则元数据）。
-   - 玩家可在房间大厅自由选图开房，由服务端**固定网格槽位池**（任意两间净距 `>= 300` 格、避开大厅排除区）按**后台线程解析 + 主线程时间预算分帧 + 排队并发上限**自动生成；每个房间分配唯一 **6 位数字房间码**（无论是否设密，凭码直入）；房主可配置密码、是否允许真人加入（支持单人打 AI 练枪，不计战绩与奖励）、AI 数量/难度及模板授权范围内的破坏选项（爆炸破坏与碎玻璃独立开关）。
+   - 服主不再需要提前手动摆放多份重复静态房间，只需制作一次**相对坐标地图模板**（内部采用 **[Cascatelle/StructGenPack](https://github.com/Cascatelle/StructGenPack)（`SGPK v1.1.0`）** 高压缩二进制 `.sgpk` 存档 + `.json` 点位/规则元数据，并保留外部 `.mcstructure` 一键导入转存）。
+   - 玩家可在房间大厅自由选图开房，由服务端**固定网格槽位池**（默认生成在距大厅 **`3000` 格开外**、且任意两间净距 **`>= 600` 格**，严格大于 URDE `512` 格最大实体渲染/同步半径）按**后台线程 `sgpk::Reader` 解码 + 主线程时间预算分帧 + 排队并发上限**自动生成；每个房间分配唯一 **6 位数字房间码**（无论是否设密，凭码直入）；房主可配置密码、是否允许真人加入（支持单人打 AI 练枪，不计战绩与奖励）、AI 数量/难度及模板授权范围内的破坏选项（爆炸破坏与碎玻璃独立开关）。
    - 对局结束支持**同图热复用缓存（默认，保留 3~5 分钟，同图秒开 + 脏块精准还原）**与**立刻拆除**两种清理策略；原生 `stop` 控制台指令与 `/gamestop` 均拦截为**优雅停服清理**（拒新连接 → 优雅踢人 → 清理全部动态地图后再退出），并配合 `slot_ledger.json` 兜底硬崩烂尾清理（详见[第 16 节](#16-地图模板动态开房多线程分帧调度与优雅停服清理arenatemplateengine)）。
 3. **全量配套客户端原生 UI（全面废弃箱子与表单 UI）**：
    - **所有玩家界面全面由配套客户端 `GameMOD-Tacz-Client` 原生 UI（`ModalScene + MinecraftUIRenderContext`）接管**——包括玩家中心、房间大厅（含选图开房、进度条与 6 位房间码加入）、等待区选队/房主配置面板/准备、预设套装浏览与预览、可视化枪匠改枪台、枪械商城、物资中心、设置页以及局内 FPS HUD。
@@ -68,7 +68,8 @@
 | **Minecraft BDS / 客户端** | 服务端 `1.26.60.6` · Windows 客户端 `1.26.60.05` | 服务端 + 客户端 | 游戏运行内核 |
 | **LeviLamina** | `26.60.13` | 服务端 + 客户端 | 原生 C++ 模组加载器；主插件固定使用同版本服务端 SDK，配套客户端使用同版本客户端 SDK（`target_type=client`） |
 | **TaCZ-Bedrock** | 当前基线：官方 `1.2.0-beta.1`；演进目标：含 Phase 1–4 C++ SDK 的官方正式版 | 服务端 + 客户端 | 枪械、配件、弹药与枪包；待官方正式 SDK 发布后接入 `IGun`/`TimelessAPI`/`GunItemBuilder`/`AttachmentPropertyManager`/事件总线（不将未发布 `dev` 接进正式构建） |
-| **URDE** | `1.1.0` | 服务端 + 客户端 | TaCZ-Bedrock 前置（视距与远距实体同步扩展） |
+| **URDE** | `1.1.0` | 服务端 + 客户端 | TaCZ-Bedrock 官方前置（将服务端实体同步与客户端渲染上限扩展至 `512` 格且不拉高 `tick-distance`，配合 `tick-distance = 4` 与 `>= 600` 格房距完美兼顾低 CPU 与远距狙击） |
+| **StructGenPack (`SGPK`)** | `v1.1.0`（静态库 `sgpk.lib`，Windows x64 `/MD`，按 MIT 授权接入） | 服务端（静态链接） | 零 BDS 依赖的 C++20 + `miniz` 高性能结构编解码库（[Cascatelle/StructGenPack](https://github.com/Cascatelle/StructGenPack)），用于后台线程读写 `.sgpk` 地图模板（突破 800 万格上限、多图单包、原生含水层与方块实体段） |
 | **HologramLib** | 官方 `26.60.8`（API 门槛 `0x012B00`；ABI stamp 若导出须为 `2`） | 服务端 | **仅用于 OP 选点 3D 可视化（`IHologramText`/`IShapeDrawer`）、复活隐身（`IPlayerVisibility`）与无红屏受击效果（`IActorEffect`）**；**不再使用** `IContainerMenu` / `IContainerPreview` / `ISidebar` / `IBossBar` 承担任何玩家 UI 或 HUD。`ILocatorBar` 已移除，不调用。 |
 | **GameMOD-Tacz-Client** | 同仓 `version.json` 同步版本（规划构建） | Windows 客户端（**强制安装**） | **全量接管所有玩家界面**（玩家中心 / 房间大厅 / 选队 / 套装预览 / 可视化枪匠台 / 物资中心 / 商城）、FPS HUD 与 RTT 主动探针；未安装或版本不匹配不得进服，不做回退（客户端零信任，仅做展示与发请求，详见第 14 节） |
 | **nlohmann_json** | `v3.12.0` | 服务端 + 客户端（规划） | 配置、房间、军械库、套装、商城目录与客户端本地设置 JSON 序列化 |
@@ -1142,7 +1143,7 @@ CREATE TABLE IF NOT EXISTS match_history (
 | `/game template create <templateId> <displayName> <modes...>` | 进入地图模板制作模式（复用 `SetupSession` + `SetupVisualizer`）：用木斧框选结构包围盒，标注相对集结区、红蓝/中立出生点、占点/爆破点，并配置模板级破坏上限（`allowExplosionDestroy` / `allowGlassBreak`） |
 | `/game template edit <templateId>` / `/game template remove <templateId>` / `/game template list` | 编辑、删除或查看已发布地图模板（**彻底替代旧版静态 `/game new` 常驻房间**） |
 | `/game template set <templateId> <key> <value>` | 修改模板级参数与上限开关（如 `allowExplosionDestroy true\|false`、`allowGlassBreak true\|false`、`maxPlayers`、`defaultMode`） |
-| `/game save` / `/game cancel` | 校验点位、自动导出 `.mcstructure`（小端序 Binary NBT）并将所有点位换算为相对偏移落盘 / 放弃编辑 |
+| `/game save` / `/game cancel` | 校验点位、自动导出 `.sgpk`（`StructGenPack` 二进制存档）并将所有点位换算为相对偏移落盘 / 放弃编辑 |
 | `/game force <start\|stop> <roomId>` | 强制立即开局 / 强制结束指定活跃动态房间并触发回收 |
 | `/gamestop [--force]`（及拦截原生 `stop`） | **优雅停服指令**：拒绝新连接 → 优雅踢出全部在线玩家 → 销毁 Bot → 高速清理全部非空动态地图槽位 → 落盘后退出 BDS（紧急情况 `--force` 跳过清理直接停服，下次开机由 `slot_ledger.json` 自动自愈） |
 | `/game setlobby` | 将 OP 当前所在**维度 + 坐标 + 朝向**设为全局大厅出生点（向后兼容快捷指令；未框选盒体时按 `protectRadius` 兜底保护） |
@@ -1541,7 +1542,7 @@ GameMOD-Tacz 是基于 LeviLamina + TaCZ-Bedrock 的枪战竞技小游戏服务�
 | 爆炸局部地形防炸/防点火 | `ExplodeComponent::explode(Actor&, Vec3 const&)`（读取/修改 `mBreaksBlocks`、`mCausesFire`、`mExplosionPower`） | `MCAPI` *(已核实 LL `26.60.13`)* | `ExplodeComponent::addAdditionalSaveData` / `readAdditionalSaveData` 为 `MCNAPI`，勿调用 |
 | 爆炸击退源头拦截（主方案） | `Actor::$lerpMotion(::Vec3 const&)`（`?$lerpMotion@Actor@@QEAAXAEBVVec3@@@Z`） | 已提 `MCNAPI` 导出申请（[LiteLDev/mcapi-requests#393](https://github.com/LiteLDev/mcapi-requests/issues/393)） | 待上游合并发版后直接 Hook；`Mob`/`Player`/`ServerPlayer` 均未重写该函数，1 个 Hook 即可从源头拦截且无需触碰 `sendMotionPacketIfNeeded` 或发包热路径 |
 | *(规划中)* 内置战局假人与 AI 补位 | `SimulatedPlayer::create` / `simulateDisconnect` / `simulateRespawn` / `simulateMoveToLocation` / `simulateLocalMove` / `simulateLookAt` / `simulateSetItem` / `simulateNavigateToLocation` / `simulateNavigateToEntity` / `simulateJump` / `simulateAttack` / `simulateUseItemInSlot`、`Actor::isSimulatedPlayer()` | `LLAPI` / `MCAPI` / `LLNDAPI` *(已核实 LL `26.60.13` 头文件)* | **`Player::$isSimulated()` 与 `SimulatedPlayer::$ctor` / `$aiStep` / `_addMoveComponent` 为 `MCNAPI`**，必须使用 `Actor::isSimulatedPlayer()` 与上述 `LLAPI`/`MCAPI` 接口 |
-| *(规划中)* 模板 `.mcstructure` 读写、区块租约与高速微批写块 | `StructureTemplate::create` / `save`、`CompoundTag::toBinaryNbt(true)` / `fromBinaryNbt(data, true)`、`Level::getTickingAreasMgr()`（虚调用）+ `TickingAreasManager::addTransientScopedArea` / `removeScopedAreas`、`BlockSource::areChunksFullyLoaded` / `setBlock`、`Block::tryGetFromRegistry` | `LLNDAPI` / `MCAPI` / 虚调用 *(已核实 LL `26.60.13` 头文件)* | **`TickingAreasManager::_addArea` / `removePendingAreaByName` 与 `Level::$getTickingAreasMgr` 为 `MCNAPI`**，须经 `Level` 虚接口与 `MCAPI addTransientScopedArea` 调用；严禁跨线程直接调用 `BlockSource::setBlock` |
+| *(规划中)* 模板 `.sgpk` / `.mcstructure` 读写、区块租约与高速微批写块 | `sgpk::writeSgpk` / `sgpk::Reader`（`sgpk.lib` 静态链接）、`StructureTemplate::create` / `CompoundTag::fromBinaryNbt(data, true)`（外部 `.mcstructure` 导入）、`Level::getTickingAreasMgr()`（虚调用）+ `TickingAreasManager::addTransientScopedArea` / `removeScopedAreas`、`BlockSource::areChunksFullyLoaded` / `setBlock`、`Block::tryGetFromRegistry` | 静态库 / `LLNDAPI` / `MCAPI` / 虚调用 *(已核实 LL `26.60.13` 头文件)* | **`TickingAreasManager::_addArea` / `removePendingAreaByName` 与 `Level::$getTickingAreasMgr` 为 `MCNAPI`**，须经 `Level` 虚接口与 `MCAPI addTransientScopedArea` 调用；严禁跨线程直接调用 `BlockSource::setBlock` |
 | *(规划中)* 拦截原生 `stop` 实现优雅停服清理 | `StopCommand::$execute`、`StopCommand::mServer()`、`DedicatedServer::stop` / `requestServerShutdown`、`ll::event::PlayerConnectEvent`（可取消） | `MCAPI` / `LLAPI` *(已核实 LL `26.60.13` 头文件)* | **`StopCommand::setup` 与 `DedicatedServer::shutdownServices` 为 `MCNAPI`**，仅 Hook `StopCommand::$execute` 并在清理完成后调用 `StopCommand::mServer()->stop()` |
 | *(规划中 M7)* 客户端模态宿主 | `ll::service::getClientInstance()`、`IClientInstance::getSceneFactory()`、`SceneFactory::createCommonDialogInfoScreen`、`ISceneStack::pushScreen` / `schedulePopScreen`、`UIScene::$render` / `$renderGameBehind` / `$onScreenExit` / `$onScreenEntrance` / `$handleTextChar` | `LLNDAPI` / `MCAPI` *(已核实 `26.60.13` 客户端头文件)* | **`UIScene::$handleButtonPress` / `$handlePointerLocation` / `$handlePointerPressed` / `$handleRawInputEvent` 均为 `MCNAPI`**，禁止 Hook |
 | *(规划中 M7)* 客户端 UI 绘制、纹理上传与输入 | `ll::event::BeforeUIRenderEvent` / `AfterUIRenderEvent`、`ll::event::input::{KeyInputEvent, MouseInputEvent}`（可取消）、`MinecraftUIRenderContext` 虚函数（`drawText` / `fillRectangle` / `drawImage` / `flushText` / `flushImages`）、`mce::Image` → `cg::ImageBuffer(mce::Image&&)` → `mce::TextureGroup::uploadTexture` | `LLAPI` / `MCAPI` / 虚调用 *(已核实 `26.60.13` 客户端头文件)* | **`MinecraftUIRenderContext::$drawText` / `$fillRectangle` / `$flushImages` 与 `cg::ImageBuffer(ImageDescription const&)` 为 `MCNAPI`**，必须走事件虚调用与 `mce::Image&&` 构造路径；且**远端客户端构造临时 `ItemStack` 须包裹 `ItemRegistryManager::ScopedItemRegistry` 并走 `reinit + setUserData`，禁止直接调 `ItemStack::fromTag` 或跨帧持有 `ItemStack` 副本** |
@@ -1956,21 +1957,23 @@ AI 控制循环按固定低频节拍（如每 `4~5 tick` 做决策与寻路更�
 
 本模组明确为**专用枪战小游戏服务器**设计，全面淘汰旧版“服主手动搭建多个静态常驻房间”和“兼顾生存服原背包/野外破坏”的历史妥协：
 
-- **彻底替换静态房间**：服主只负责制作与发布**地图模板**（`data/templates/<templateId>.mcstructure` + `<templateId>.json`），彻底取消旧版静态常驻房维护；玩家随时选图动态开房，多人可同时在各自独立的同图实例中开战，互不抢房、互不干扰。
-- **零外部结构插件依赖**：参考同类结构插件（如 `CALL`）在区块租约、延迟方块实体回填、拆除容器先清空防掉落等实机避坑经验，直接基于 LeviLamina `26.60.13` 原生 C++ 已导出接口（`StructureTemplate`、`CompoundTag::toBinaryNbt(true)`、`TickingAreasManager::addTransientScopedArea`、`BlockSource::setBlock`）实现，**不依赖 `CALL` / `LSE` / 外部子进程，零新增 `MCNAPI`**。
-- **开服环境推荐（仅写入自述文件，插件不篡改世界生成器）**：在 [README.md](<../README.md>) 中推荐服主使用**虚空超平坦存档**并关闭生物自然生成（`doMobSpawning=false`），以获得最高生成/清理速度与最小存档体积。
+- **彻底替换静态房间**：服主只负责制作与发布**地图模板**（内部采用 **[Cascatelle/StructGenPack](https://github.com/Cascatelle/StructGenPack)（`SGPK v1.1.0`）** 的 `data/templates/<templateId>.sgpk` + `<templateId>.json`，同时支持外部 `.mcstructure` 一键导入转存），彻底取消旧版静态常驻房维护；玩家随时选图动态开房，多人可同时在各自独立的同图实例中开战，互不抢房、互不干扰。
+- **结构存储采用 `StructGenPack` (`sgpk.lib`) + 放块采用原生 C++ 微批**：
+  - **结构读写与压缩**：静态链接零 BDS 依赖的 `sgpk.lib`（Windows x64 `/MD`，按 MIT 授权接入），获得 `16³` 分块 8 模式编码、1 MiB 分包 `miniz` deflate + CRC32 校验、突破 800 万格尺寸上限、多图单包随机访问，以及原生的 `liquids`（含水方块附加层）与 `blockEntities` 独立段；外部现成 `.mcstructure` 地图通过导入转换器转存为 `.sgpk` 统一管理。
+  - **世界放置与区块租约**：参考 `CALL` 踩平的 BDS 区块租约、延迟方块实体回填、拆除容器先清空防掉落等实机避坑经验，直接基于 LeviLamina `26.60.13` 原生 C++ 已导出接口（`TickingAreasManager::addTransientScopedArea`、`BlockSource::areChunksFullyLoaded`、`BlockSource::setBlock`）实现，**不依赖 `CALL` / `LSE` / 外部子进程，零新增 `MCNAPI`**。
+- **开服环境与视距/模拟距离推荐（仅写入自述文件，插件不篡改世界生成器）**：在 [README.md](<../README.md>) 中推荐服主使用**虚空超平坦存档**、关闭生物自然生成（`doMobSpawning=false`），并保持 **`tick-distance = 4`（最低 CPU 开销）+ `view-distance = 12~16` + 双端官方 URDE（实体同步/渲染最高 512 格）**。
 
 #### 相对坐标模板文件规范
 
 ```text
 plugins/GameMOD-Tacz/data/
 ├── templates/
-│   ├── training_ground.mcstructure   # 标准基岩小端序 Binary NBT 结构文件（兼容结构方块/CALL 导出）
-│   └── training_ground.json          # 模板元数据、相对偏移点位与管理员破坏上限
+│   ├── training_ground.sgpk          # StructGenPack v1.1 二进制结构包（含调色板/网格/含水层/方块实体）
+│   └── training_ground.json          # 模板元数据、相对偏移点位、largeMap 标记与管理员破坏上限
 └── slot_ledger.json                  # 动态槽位持久化账本（支撑崩服烂尾自动清理）
 ```
 
-服主在模板制作区用 `SetupSession` 框选建筑包围盒并标好等待区、红/蓝/中立出生点与目标点后执行 `/game save`，服务端自动将建筑导出为 `.mcstructure` 并将全部点位换算为**相对于结构最小角 `(0, 0, 0)` 的偏移量**。运行时在任意槽位原点 `(originX, originY, originZ)` 生成后，所有点位与边界盒自动叠加原点偏移生效，零手工复配。
+服主在模板制作区用 `SetupSession` 框选建筑包围盒并标好等待区、红/蓝/中立出生点与目标点后执行 `/game save`，服务端扫描包围盒（含方块、含水层与方块实体 NBT）并在后台工作线程调用 `sgpk::writeSgpk(...)` 导出 `.sgpk`，同时将全部点位换算为**相对于结构最小角 `(0, 0, 0)` 的偏移量**。运行时在任意槽位原点 `(originX, originY, originZ)` 生成后，所有点位与边界盒自动叠加原点偏移生效，零手工复配。
 
 ---
 
@@ -1992,10 +1995,14 @@ plugins/GameMOD-Tacz/data/
 
 ---
 
-### 16.3 固定网格槽位池（≥300 格间距）与双清理策略
+### 16.3 固定网格槽位池（≥600 格间距）、远距狙击协同与双清理策略
 
 1. **防存档膨胀的有限槽位网格（`ArenaSlotAllocator`）**：
-   - 服主配置 `arenaPool` 参数：`dimension`（生成维度）、`minDistanceFromLobby`（距大厅最小排除距离，如 `600` 格）、`minRoomGapBlocks`（**两间房间边界最小净间距，默认 `300` 格**，彻底隔绝客户端视距、TaCZ 192 格爆炸声与枪声转发）、`maxSlots`（最大复用槽位数，如 `16` 或 `32`）。
+   - 服主配置 `arenaPool` 参数：`dimension`（生成维度）、`minDistanceFromLobby`（**距大厅最小排除距离，默认 `3000` 格开外**，彻底远离大厅建筑群与玩家视野）、`minRoomGapBlocks`（**两间房间边界最小净间距，硬性 `>= 600` 格，默认 `600` 格**）、`maxSlots`（最大复用槽位数，如 `16` 或 `32`）。
+   - **为什么升级为 `>= 600` 格（与 URDE 512 格上限 + `tick-distance = 4` 深度协同）**：
+     - TaCZ 强制前置 `URDE 1.1.0` 将服务端实体同步与客户端渲染上限拉至 **32 区块（512 格）** 且不抬高 `tick-distance`，而 TaCZ 服务端 `BulletSystem.cpp` 直接通过 `forEachPlayer` 扫描命中（只要求弹道途经区块 `hasChunksAt == true`，不要求在 `tick-distance` 内）。
+     - 因此专服可将 **`tick-distance` 压在最低的 `4`**（极省 CPU），同时放开 URDE 实现远距狙击可见可打；而 **`>= 600` 格的房间边界净距**严格大于 URDE 512 格最大渲染/同步半径及 TaCZ 192 格爆炸声半径，确保**即便 URDE 满配 512 格，相邻动态房间与全局大厅之间也 100% 零实体同步泄漏、零跨房穿帮**。
+     - 对单图跨度超过 `view-distance`（如 >256 格）的超大狙击模板，可标记 `largeMap = true`，仅在活跃对局期间对该房建筑包围盒挂临时区块保活（`addTransientScopedArea`），防止子弹飞越中段无人区触发 `"unloaded chunk"` 消失，对局结束立即释放。
    - 槽位在固定网格内循环复用，杜绝无限向远方扩建导致 BDS LevelDB 存档无限膨胀。
 2. **双清理策略（均内置支持，通过 `arenaPool.cleanupMode` 切换，默认 `cached_reuse`）**：
    - **`cached_reuse`（默认 · 同图热复用缓存）**：
@@ -2016,13 +2023,13 @@ BDS 引擎的 `BlockSource`、`LevelChunk`、`BlockActor` 与 `TickingAreasManag
 ```mermaid
 flowchart LR
     REQ["玩家选图开房 / 对局结束回收"] --> Q["MapTaskQueue 双队列调度<br/>(构建并发上限=1, 清理并发上限=1, 构建优先)"]
-    Q --> BG["后台工作线程 (std::jthread)<br/>· 磁盘读取 .mcstructure<br/>· Binary NBT 解码与校验<br/>· 过滤 70%~90% 空气格<br/>· 坐标偏移与按 Chunk 局部性排序<br/>· 命中模板 LRU 缓存跳过磁盘/解析"]
+    Q --> BG["后台工作线程 (std::jthread)<br/>· sgpk::Reader 打开并校验 .sgpk<br/>· 随机解码目标结构 grid/palette/liquids/BE<br/>· 跳过 -1 空气格（节省 70%~90% 体积）<br/>· 坐标偏移与按 Chunk 局部性排序<br/>· 命中模板 LRU 缓存跳过磁盘/解码"]
     BG -->|"CompactBuildPlan / CleanPlan<br/>(纯内存扁平数组)"| LEASE["主线程挂临时 TickingArea 租约<br/>addTransientScopedArea + areChunksFullyLoaded"]
-    LEASE --> MAIN["ServerLevelTickEvent 主线程微批<br/>· 严格毫秒预算 (默认 3.0ms/tick)<br/>· MSPT 偏高时自动降速/让帧<br/>· setBlock(..., updateFlags=0) 禁连锁卡顿<br/>· 批末回填 BlockActor / 拆容器前先清空"]
+    LEASE --> MAIN["ServerLevelTickEvent 主线程微批<br/>· 严格毫秒预算 (默认 3.0ms/tick)<br/>· MSPT 偏高时自动降速/让帧<br/>· setBlock(..., updateFlags=0) 禁连锁卡顿<br/>· 批末回填含水层与 BlockActor / 拆容器先清空"]
     MAIN --> DONE["释放区块租约 → 传送房主至等待区<br/>客户端一次性拉取整块 Chunk"]
 ```
 
-- **后台工作线程（100% 脱离主线程）**：承担 `.mcstructure` 文件 I/O、小端序 Binary NBT 解析、调色盘索引展开、跳过空空气格、按 `(chunkX, chunkZ, y)` 排序提升 CPU 缓存命中率、维护热点模板解码缓存（LRU），以及模板导出时的压缩与写盘。
+- **后台工作线程（100% 脱离主线程）**：承担 `.sgpk` 磁盘 I/O（经 `sgpk::Reader`，不同实例线程安全）、CRC32 校验与 `miniz` 分包解压、调色盘解析、跳过 `-1` 空气格、提取含水层（`liquids`）与方块实体（`blockEntities`）、按 `(chunkX, chunkZ, y)` 排序提升 CPU 缓存命中率、维护热点模板解码缓存（LRU），以及模板保存时的 `sgpk::writeSgpk` 编码写盘（与外部 `.mcstructure` 导入转码）。
 - **主线程微批执行（严控不掉 TPS）**：
   - 主线程只做最轻量的线性数组遍历，调用 `BlockSource::setBlock(pos, *blockPtr, 0, nullptr, ...)`（`updateFlags = 0` 关闭邻居/流体/红石连锁更新）；
   - 按**真实耗时毫秒预算**切片（默认 `normalTickBudgetMs = 3.0` ms/tick），结合主线程上一 tick 耗时（MSPT）自适应降频：当服内多房激烈交火时主动缩减单 tick 写入量，死守 20 TPS；
@@ -2078,8 +2085,8 @@ flowchart LR
 {
   "arenaPool": {
     "buildDimension": 0,
-    "minDistanceFromLobby": 600,
-    "minRoomGapBlocks": 300,
+    "minDistanceFromLobby": 3000,
+    "minRoomGapBlocks": 600,
     "maxSlots": 16,
     "cleanupMode": "cached_reuse",
     "cleanupCacheTtlSec": 240,
@@ -2134,7 +2141,7 @@ flowchart LR
 | **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 3 | `gamemod:marker_blue` | 蓝队标定仪 | 右键追加蓝队出生点；潜行右键删除最近点位 |
 | **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 4 | `gamemod:marker_objective` | 目标标定仪 | 设置 DOM 据点 A/B/C、SND 包点或 FFA 中立点（潜行右键切换） |
 | **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 7 | `gamemod:setup_undo` | 撤销操作器 | 撤销上一步选点动作 |
-| **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 8 | `gamemod:setup_save` | 模板保存仪 | 校验点位并导出 `.mcstructure` 保存模板 / 大厅配置 |
+| **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 8 | `gamemod:setup_save` | 模板保存仪 | 校验点位并导出 `.sgpk` 保存模板 / 大厅配置 |
 
 ---
 
@@ -2196,7 +2203,7 @@ flowchart LR
   - 经核实 TaCZ `dev` `BulletSystem.cpp:395,539`，子弹命中扫描依赖 `candidate.isSpectator()` 与 `player.getAABB()`（即 `mBuiltInComponents->mAABBShapeComponent->mAABB`）。由于观战者为保留快捷栏维持 `Adventure` 模式，若不收起碰撞箱，观战者飞过火线时会拦截子弹成为「隐形防弹盾」；
   - 因此观战期间服务端同步折叠观战者的 `AABBShapeComponent`（`mBBDim = {0.0f, 0.0f}`、零体积 `mAABB`）并禁拾取、禁触发机关/压力板、禁计入 DOM 占点与 SND 拆装包；退出观战时立即恢复标准玩家尺寸（`0.6 × 1.8`）与默认大厅能力位。
 - **防跨房偷窥与完整清场**：
-  - 限制观战者飞行活动盒体在当前房间 `ArenaBounds` 适度外扩范围内（如各方向 `+24` 格），禁止飞越 `300` 格间距闯入其他动态房间；
+  - 限制观战者飞行活动盒体在当前房间 `ArenaBounds` 适度外扩范围内（如各方向 `+24` 格），禁止飞越 `600` 格间距闯入其他动态房间；
   - 观战者不占战斗席位（受独立 `maxSpectators` 约束，默认 `16`）、不计战绩与经济奖励；对局结束、房间解散或优雅停服时，所有观战者自动退出观战态、恢复可见性与能力位并统一传送回全局大厅。
 
 #### 3) 定向可见性隔离（对战玩家不可见，观战者互相可见）
