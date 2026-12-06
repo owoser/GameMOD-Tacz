@@ -13,7 +13,7 @@
 
 | 模块 | 核心设计（定稿规范） |
 | --- | --- |
-| **地图模板动态开房** | 彻底替代静态常驻房间。服主保存相对坐标地图模板（基于 [Cascatelle/StructGenPack](https://github.com/Cascatelle/StructGenPack) 高压缩 `.sgpk` + `.json`，兼容 `.mcstructure` 导入）；玩家随时选图排队建房，由固定槽位网格池自动分配（默认生成在**距大厅 `3000` 格开外**，且两房净距 **`≥ 600` 格**，严格大于 URDE 512 格上限）。后台工作线程经 `sgpk::Reader` 解码并跳过空气，主线程按毫秒时间片微批写块（MSPT 自适应降速，硬保 20 TPS）。支持**同图热复用缓存（默认，3~5 分钟秒开 + 脏块精准还原）**与**立刻拆除**双策略。 |
+| **地图模板动态开房** | 彻底替代静态常驻房间。外部地图/建筑导入交由服主自由选择第三方建筑工具（推荐 `CALL` 等）摆放到世界，GameMOD 仅负责框选保存相对坐标地图模板（基于 [Cascatelle/StructGenPack](https://github.com/Cascatelle/StructGenPack) 高压缩 `.sgpk` + `.json`）与动态房间全生命周期；玩家随时选图排队建房，由固定槽位网格池自动分配（默认生成在**距大厅 `3000` 格开外**，且两房净距 **`≥ 600` 格**，严格大于 URDE 512 格上限）。后台工作线程经 `sgpk::Reader` 解码并跳过空气，主线程按毫秒时间片微批写块（MSPT 自适应降速，硬保 20 TPS）。支持**同图热复用缓存（默认，3~5 分钟秒开 + 脏块精准还原）**与**立刻拆除**双策略。 |
 | **6 位房间码与房主控制** | 每个动态房间生成唯一 **6 位纯数字房间码**，无论房间是否设密均可凭码免密直入（私密 AI 练枪房除外）。房主可配置密码、访问权限、模式、AI 假人数量与难度（支持 1v5 等非对称练枪）、爆炸破坏与碎玻璃独立开关（严格受管理员模板上限约束）。 |
 | **房间观战系统** | 房主建房及局内可随时开关「允许观战 / 禁止观战」，房间大厅实时展示观战状态并提供 **「加入战斗」 / 「观看对局」** 双按钮。开启观战时**无视房间密码与满员状态**直入观看；观战者保持 `Adventure` 完整物品栏（槽 8 保留撤离信标）、飞行穿墙无碰撞、折叠碰撞箱绝不挡 TaCZ 子弹，并通过 HologramLib `IViewOverride` 实现**参战者不可见、观战者互相可见**。 |
 | **内置 AI 假人补位** | 基于 BDS 原生 `SimulatedPlayer`（及 `TaCZ beta.2+` 官方 `IGunOperator`）内置轻量 `BotManager`，零第三方假人插件依赖。支持手动投放、自动补位、真人中途加入优先顶替退出，以及从管理员预设套装池随机抽装；单人/私密 AI 练枪房**不计入全服战绩榜与经济奖励**。 |
@@ -63,9 +63,9 @@
    - `/game armory add <category> <id> <name> [--bare|--preset]` 或对准箱子 `/game armory import-chest <category>` 批量上架裸枪、成品枪、配件白名单与战术道具；
    - `/game kit create <kitId> <displayName> --from inv|chest|hand [--default]` 创建管理员预设套装（同时作为内置 AI 假人的随机抽装池）。
 3. **制作与发布地图模板**：
-   - 在模板制作区执行 `/game template create <templateId> <展示名> <支持模式...>`，手持专属 `gamemod:*` 编辑工具（不可破坏方块、不可丢弃）框选建筑包围盒，标注相对集结区、红/蓝/中立出生点与模式目标点；
+   - 在模板制作区（外部建筑/存档可由服主使用 `CALL` 等工具自由导入，本模组不负责外部存档导入）执行 `/game template create <templateId> <展示名> <支持模式...>`，手持专属 `gamemod:*` 编辑工具（不可破坏方块、不可丢弃）框选建筑包围盒，标注相对集结区、红/蓝/中立出生点与模式目标点；
    - 通过 `/game template set <templateId> allowExplosionDestroy|allowGlassBreak true|false` 设定该模板允许房主开启的破坏能力上限；
-   - 执行 `/game save` 自动通过 `StructGenPack` 导出高压缩 `.sgpk` 模板存档并换算相对坐标落盘（外部 `.mcstructure` 亦可一键导入转存）。
+   - 执行 `/game save` 自动通过 `StructGenPack` 导出高压缩 `.sgpk` 模板存档并换算相对坐标落盘。
 
 | 模式 | 模板点位要求 | 核心玩法 |
 | --- | --- | --- |
