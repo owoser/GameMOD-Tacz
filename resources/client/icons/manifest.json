@@ -1,0 +1,1061 @@
+{
+  "schemaVersion": 2,
+  "title": "GameMOD-Tacz 客户端正式定稿图标库（战地 × COD 融合军工风）",
+  "style": "bf_cod_military_flat_silhouette",
+  "format": "RGBA8_straight_white_mask",
+  "sizePx": 64,
+  "headshotIcon": "kill_headshot",
+  "totalIcons": 75,
+  "icons": [
+    {
+      "id": "kill_headshot",
+      "file": "kill_headshot.png",
+      "category": "kill_feed",
+      "labelZh": "爆头击杀",
+      "labelEn": "Headshot",
+      "usage": "Kill Feed 爆头主图标与爆头统计（定稿：爆头 F · 弹道穿颅）",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FF4D4F"
+    },
+    {
+      "id": "kill_melee",
+      "file": "kill_melee.png",
+      "category": "kill_feed",
+      "labelZh": "近战 / 匕首",
+      "labelEn": "Melee",
+      "usage": "Kill Feed 非枪械击杀",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFFFFF"
+    },
+    {
+      "id": "kill_explosion",
+      "file": "kill_explosion.png",
+      "category": "kill_feed",
+      "labelZh": "爆炸 / 破片",
+      "labelEn": "Explosion",
+      "usage": "Kill Feed 爆炸物/手雷击杀",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFB020"
+    },
+    {
+      "id": "kill_wallbang",
+      "file": "kill_wallbang.png",
+      "category": "kill_feed",
+      "labelZh": "穿墙击杀",
+      "labelEn": "Wallbang",
+      "usage": "Kill Feed 穿透掩体击杀",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFFFFF"
+    },
+    {
+      "id": "kill_fall",
+      "file": "kill_fall.png",
+      "category": "kill_feed",
+      "labelZh": "坠落淘汰",
+      "labelEn": "Fall",
+      "usage": "Kill Feed 地形坠落淘汰",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#A6B3C2"
+    },
+    {
+      "id": "kill_suicide",
+      "file": "kill_suicide.png",
+      "category": "kill_feed",
+      "labelZh": "自伤 / 自杀",
+      "labelEn": "Suicide",
+      "usage": "Kill Feed 自雷或自伤淘汰",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FF6B6B"
+    },
+    {
+      "id": "kill_assist",
+      "file": "kill_assist.png",
+      "category": "kill_feed",
+      "labelZh": "助攻协同",
+      "labelEn": "Assist",
+      "usage": "击杀结算与 HUD 助攻提示",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#7FD4FF"
+    },
+    {
+      "id": "kf_firstblood",
+      "file": "kf_firstblood.png",
+      "category": "kill_feed",
+      "labelZh": "首杀 / 一血勋章",
+      "labelEn": "First Blood",
+      "usage": "开局首次击杀提示",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FF4D4F"
+    },
+    {
+      "id": "kf_revenge",
+      "file": "kf_revenge.png",
+      "category": "kill_feed",
+      "labelZh": "复仇 / 终结连杀",
+      "labelEn": "Kingslayer",
+      "usage": "Kill Feed 复仇与终结提示",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FF7A59"
+    },
+    {
+      "id": "kf_longshot",
+      "file": "kf_longshot.png",
+      "category": "kill_feed",
+      "labelZh": "远距狙杀 (Longshot)",
+      "labelEn": "Marksman",
+      "usage": "Kill Feed 超远距狙杀提示",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#7FD4FF"
+    },
+    {
+      "id": "kf_noscope",
+      "file": "kf_noscope.png",
+      "category": "kill_feed",
+      "labelZh": "盲狙 / 不开镜",
+      "labelEn": "No-Scope",
+      "usage": "Kill Feed 不开镜瞬狙提示",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFD166"
+    },
+    {
+      "id": "kf_blindfire",
+      "file": "kf_blindfire.png",
+      "category": "kill_feed",
+      "labelZh": "混烟 / 致盲击杀",
+      "labelEn": "Blind / Smoke",
+      "usage": "Kill Feed 穿透烟雾/致盲击杀",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#9FB6CC"
+    },
+    {
+      "id": "kf_multikill",
+      "file": "kf_multikill.png",
+      "category": "kill_feed",
+      "labelZh": "多杀 / 三颅连杀",
+      "labelEn": "Multi-Kill",
+      "usage": "短时间连续击杀提示",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFD166"
+    },
+    {
+      "id": "kf_collateral",
+      "file": "kf_collateral.png",
+      "category": "kill_feed",
+      "labelZh": "一穿二 / 双颅穿透",
+      "labelEn": "Collateral",
+      "usage": "单发高穿深击杀多人",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#7FD4FF"
+    },
+    {
+      "id": "hitmarker_normal",
+      "file": "hitmarker_normal.png",
+      "category": "hitmarker",
+      "labelZh": "普通命中反馈",
+      "labelEn": "Hit Normal",
+      "usage": "准星外围 150ms 命中脉冲",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFFFFF"
+    },
+    {
+      "id": "hitmarker_headshot",
+      "file": "hitmarker_headshot.png",
+      "category": "hitmarker",
+      "labelZh": "爆头命中反馈",
+      "labelEn": "Hit Headshot",
+      "usage": "准星外围爆头加强反馈",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FF4D4F"
+    },
+    {
+      "id": "hitmarker_kill",
+      "file": "hitmarker_kill.png",
+      "category": "hitmarker",
+      "labelZh": "击杀确认反馈",
+      "labelEn": "Hit Kill",
+      "usage": "击杀瞬间准星确认脉冲",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFD166"
+    },
+    {
+      "id": "weapon_rifle",
+      "file": "weapon_rifle.png",
+      "category": "weapon_categories",
+      "labelZh": "突击步枪 / 主武器",
+      "labelEn": "Assault Rifle",
+      "usage": "商城与枪匠分类标签",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFFFFF"
+    },
+    {
+      "id": "weapon_smg",
+      "file": "weapon_smg.png",
+      "category": "weapon_categories",
+      "labelZh": "冲锋枪",
+      "labelEn": "SMG",
+      "usage": "商城与枪匠分类标签",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFFFFF"
+    },
+    {
+      "id": "weapon_lmg",
+      "file": "weapon_lmg.png",
+      "category": "weapon_categories",
+      "labelZh": "轻机枪 / 压制火网",
+      "labelEn": "LMG",
+      "usage": "商城与枪匠分类标签",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFFFFF"
+    },
+    {
+      "id": "weapon_sniper",
+      "file": "weapon_sniper.png",
+      "category": "weapon_categories",
+      "labelZh": "狙击步枪 / 精确射手",
+      "labelEn": "Sniper / DMR",
+      "usage": "商城与枪匠分类标签",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFFFFF"
+    },
+    {
+      "id": "weapon_shotgun",
+      "file": "weapon_shotgun.png",
+      "category": "weapon_categories",
+      "labelZh": "霰弹枪",
+      "labelEn": "Shotgun",
+      "usage": "商城与枪匠分类标签",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFFFFF"
+    },
+    {
+      "id": "weapon_pistol",
+      "file": "weapon_pistol.png",
+      "category": "weapon_categories",
+      "labelZh": "手枪 / 副武器",
+      "labelEn": "Pistol",
+      "usage": "商城与枪匠分类标签",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFFFFF"
+    },
+    {
+      "id": "weapon_melee",
+      "file": "weapon_melee.png",
+      "category": "weapon_categories",
+      "labelZh": "近战 / 战术军刀",
+      "labelEn": "Combat Knife",
+      "usage": "商城近战栏与配装近战位",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFFFFF"
+    },
+    {
+      "id": "weapon_tactical_grenade",
+      "file": "weapon_tactical_grenade.png",
+      "category": "weapon_categories",
+      "labelZh": "投掷 / 战术道具",
+      "labelEn": "Tactical",
+      "usage": "商城与配装战术槽位",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFB020"
+    },
+    {
+      "id": "slot_scope",
+      "file": "slot_scope.png",
+      "category": "gunsmith_slots",
+      "labelZh": "瞄具槽",
+      "labelEn": "Scope",
+      "usage": "枪匠台空槽位剪影",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#C8D4E3"
+    },
+    {
+      "id": "slot_muzzle",
+      "file": "slot_muzzle.png",
+      "category": "gunsmith_slots",
+      "labelZh": "枪口槽",
+      "labelEn": "Muzzle",
+      "usage": "枪匠台空槽位剪影",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#C8D4E3"
+    },
+    {
+      "id": "slot_stock",
+      "file": "slot_stock.png",
+      "category": "gunsmith_slots",
+      "labelZh": "枪托槽",
+      "labelEn": "Stock",
+      "usage": "枪匠台空槽位剪影",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#C8D4E3"
+    },
+    {
+      "id": "slot_grip",
+      "file": "slot_grip.png",
+      "category": "gunsmith_slots",
+      "labelZh": "握把槽",
+      "labelEn": "Grip",
+      "usage": "枪匠台空槽位剪影",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#C8D4E3"
+    },
+    {
+      "id": "slot_extended_mag",
+      "file": "slot_extended_mag.png",
+      "category": "gunsmith_slots",
+      "labelZh": "扩容弹匣槽",
+      "labelEn": "Extended Mag",
+      "usage": "枪匠台空槽位剪影",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#C8D4E3"
+    },
+    {
+      "id": "slot_laser",
+      "file": "slot_laser.png",
+      "category": "gunsmith_slots",
+      "labelZh": "镭射槽",
+      "labelEn": "Laser",
+      "usage": "枪匠台空槽位剪影",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#C8D4E3"
+    },
+    {
+      "id": "stat_damage",
+      "file": "stat_damage.png",
+      "category": "gunsmith_stats",
+      "labelZh": "单发伤害",
+      "labelEn": "Damage",
+      "usage": "枪匠属性对比条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FF6B6B"
+    },
+    {
+      "id": "stat_rpm",
+      "file": "stat_rpm.png",
+      "category": "gunsmith_stats",
+      "labelZh": "射速 (RPM)",
+      "labelEn": "Fire Rate",
+      "usage": "枪匠属性对比条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFB020"
+    },
+    {
+      "id": "stat_armor_pierce",
+      "file": "stat_armor_pierce.png",
+      "category": "gunsmith_stats",
+      "labelZh": "穿甲能力",
+      "labelEn": "Armor Pierce",
+      "usage": "枪匠属性对比条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#63C5FF"
+    },
+    {
+      "id": "stat_headshot_mult",
+      "file": "stat_headshot_mult.png",
+      "category": "gunsmith_stats",
+      "labelZh": "爆头倍率",
+      "labelEn": "Headshot Mult",
+      "usage": "枪匠属性对比条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FF4D4F"
+    },
+    {
+      "id": "stat_range",
+      "file": "stat_range.png",
+      "category": "gunsmith_stats",
+      "labelZh": "有效射程",
+      "labelEn": "Range",
+      "usage": "枪匠属性对比条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#52E06B"
+    },
+    {
+      "id": "stat_muzzle_velocity",
+      "file": "stat_muzzle_velocity.png",
+      "category": "gunsmith_stats",
+      "labelZh": "枪口弹速",
+      "labelEn": "Velocity",
+      "usage": "枪匠属性对比条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#7FD4FF"
+    },
+    {
+      "id": "stat_ads_speed",
+      "file": "stat_ads_speed.png",
+      "category": "gunsmith_stats",
+      "labelZh": "开镜速度",
+      "labelEn": "ADS Speed",
+      "usage": "枪匠属性对比条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#7FD4FF"
+    },
+    {
+      "id": "stat_recoil",
+      "file": "stat_recoil.png",
+      "category": "gunsmith_stats",
+      "labelZh": "后坐力控制",
+      "labelEn": "Control",
+      "usage": "枪匠属性对比条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#A6E22E"
+    },
+    {
+      "id": "stat_mobility",
+      "file": "stat_mobility.png",
+      "category": "gunsmith_stats",
+      "labelZh": "机动性 / 重量",
+      "labelEn": "Mobility",
+      "usage": "枪匠属性对比条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFD166"
+    },
+    {
+      "id": "stat_silence",
+      "file": "stat_silence.png",
+      "category": "gunsmith_stats",
+      "labelZh": "消音隐蔽",
+      "labelEn": "Suppression",
+      "usage": "枪匠属性对比条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#9FB6CC"
+    },
+    {
+      "id": "stat_ammo_cap",
+      "file": "stat_ammo_cap.png",
+      "category": "gunsmith_stats",
+      "labelZh": "实际弹容",
+      "labelEn": "Capacity",
+      "usage": "枪匠属性对比条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#C8D4E3"
+    },
+    {
+      "id": "hud_spawn_shield",
+      "file": "hud_spawn_shield.png",
+      "category": "hud_lobby",
+      "labelZh": "出生无敌保护",
+      "labelEn": "Spawn Shield",
+      "usage": "局内底栏无敌计时提示",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#63C5FF"
+    },
+    {
+      "id": "hud_heal_regen",
+      "file": "hud_heal_regen.png",
+      "category": "hud_lobby",
+      "labelZh": "呼吸回血 / 生命",
+      "labelEn": "Health Regen",
+      "usage": "回血状态与血条提示",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#52E06B"
+    },
+    {
+      "id": "hud_bomb_plant",
+      "file": "hud_bomb_plant.png",
+      "category": "hud_lobby",
+      "labelZh": "C4 装包 / 拆包",
+      "labelEn": "C4 Timer",
+      "usage": "爆破模式 C4 读秒指示",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFB020"
+    },
+    {
+      "id": "hud_capture_flag",
+      "file": "hud_capture_flag.png",
+      "category": "hud_lobby",
+      "labelZh": "据点战旗",
+      "labelEn": "Conquest Flag",
+      "usage": "据点争夺 A/B/C 占领进度",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#7FD4FF"
+    },
+    {
+      "id": "hud_ammo_supply",
+      "file": "hud_ammo_supply.png",
+      "category": "hud_lobby",
+      "labelZh": "备弹补给箱",
+      "labelEn": "Ammo Supply",
+      "usage": "物资中心备弹包 / 补给提示",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFD166"
+    },
+    {
+      "id": "hud_preset_kit",
+      "file": "hud_preset_kit.png",
+      "category": "hud_lobby",
+      "labelZh": "战术套装背心",
+      "labelEn": "Loadout Rig",
+      "usage": "商城与配装套装卡片",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#C8D4E3"
+    },
+    {
+      "id": "hud_boost_card",
+      "file": "hud_boost_card.png",
+      "category": "hud_lobby",
+      "labelZh": "双倍加成军牌",
+      "labelEn": "Boost Token",
+      "usage": "物资中心双倍击杀点卡",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#63C5FF"
+    },
+    {
+      "id": "hud_killstreak",
+      "file": "hud_killstreak.png",
+      "category": "hud_lobby",
+      "labelZh": "连杀烈焰徽",
+      "labelEn": "Killstreak",
+      "usage": "Tab 战绩板与高光连杀",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FF7A59"
+    },
+    {
+      "id": "hud_spectate",
+      "file": "hud_spectate.png",
+      "category": "hud_lobby",
+      "labelZh": "战术观战视角",
+      "labelEn": "Recon Spec",
+      "usage": "战绩板观战状态与按钮",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#9AA8B8"
+    },
+    {
+      "id": "hud_leaderboard",
+      "file": "hud_leaderboard.png",
+      "category": "hud_lobby",
+      "labelZh": "全服荣誉榜",
+      "labelEn": "Honor Board",
+      "usage": "玩家中心排行榜 Tab",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFD166"
+    },
+    {
+      "id": "team_red_crest",
+      "file": "team_red_crest.png",
+      "category": "team_status",
+      "labelZh": "红队阵营徽章",
+      "labelEn": "Crimson Wing",
+      "usage": "阵营选择与顶部比分条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FF5C5C"
+    },
+    {
+      "id": "team_blue_crest",
+      "file": "team_blue_crest.png",
+      "category": "team_status",
+      "labelZh": "蓝队阵营徽章",
+      "labelEn": "Bastion Shield",
+      "usage": "阵营选择与顶部比分条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#4DA6FF"
+    },
+    {
+      "id": "status_alive",
+      "file": "status_alive.png",
+      "category": "team_status",
+      "labelZh": "参战就绪 / 存活",
+      "labelEn": "Combat Ready",
+      "usage": "Tab 战绩板存活状态列",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#52E06B"
+    },
+    {
+      "id": "status_respawn",
+      "file": "status_respawn.png",
+      "category": "team_status",
+      "labelZh": "空降部署 / 复活",
+      "labelEn": "Air Deploy",
+      "usage": "Tab 战绩板与复活读秒",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#F5D042"
+    },
+    {
+      "id": "ping_4",
+      "file": "ping_4.png",
+      "category": "ping_signal",
+      "labelZh": "Ping 极佳 (4格)",
+      "labelEn": "Ping 0-59ms",
+      "usage": "Tab 战绩板与角标状态条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#52E06B"
+    },
+    {
+      "id": "ping_3",
+      "file": "ping_3.png",
+      "category": "ping_signal",
+      "labelZh": "Ping 良好 (3格)",
+      "labelEn": "Ping 60-119ms",
+      "usage": "Tab 战绩板与角标状态条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#F5D042"
+    },
+    {
+      "id": "ping_2",
+      "file": "ping_2.png",
+      "category": "ping_signal",
+      "labelZh": "Ping 偏高 (2格)",
+      "labelEn": "Ping 120-199ms",
+      "usage": "Tab 战绩板与角标状态条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FF9A3C"
+    },
+    {
+      "id": "ping_1",
+      "file": "ping_1.png",
+      "category": "ping_signal",
+      "labelZh": "Ping 卡顿 (1格)",
+      "labelEn": "Ping >=200ms",
+      "usage": "Tab 战绩板与角标状态条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FF4D4F"
+    },
+    {
+      "id": "ping_0",
+      "file": "ping_0.png",
+      "category": "ping_signal",
+      "labelZh": "Ping 超时/丢包",
+      "labelEn": "Ping Timeout",
+      "usage": "连接超时或高丢包告警",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FF4D4F"
+    },
+    {
+      "id": "currency_killpoint",
+      "file": "currency_killpoint.png",
+      "category": "ui_economy",
+      "labelZh": "击杀点",
+      "labelEn": "Kill Point",
+      "usage": "击杀点解锁余额图标",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FF6B6B"
+    },
+    {
+      "id": "currency_coin",
+      "file": "currency_coin.png",
+      "category": "ui_economy",
+      "labelZh": "竞技币",
+      "labelEn": "Arena Coin",
+      "usage": "枪械商城通用货币图标",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFD166"
+    },
+    {
+      "id": "ui_lock",
+      "file": "ui_lock.png",
+      "category": "ui_economy",
+      "labelZh": "未解锁",
+      "labelEn": "Locked",
+      "usage": "未解锁武器/配件角标",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#9AA8B8"
+    },
+    {
+      "id": "ui_check",
+      "file": "ui_check.png",
+      "category": "ui_economy",
+      "labelZh": "已装备 / 就绪",
+      "labelEn": "Ready / Check",
+      "usage": "当前出战方案或准备状态",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#52E06B"
+    },
+    {
+      "id": "ui_supply_crate",
+      "file": "ui_supply_crate.png",
+      "category": "ui_economy",
+      "labelZh": "物资中心",
+      "labelEn": "Supply",
+      "usage": "物资中心导航与补给包",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#63C5FF"
+    },
+    {
+      "id": "ui_shop_tag",
+      "file": "ui_shop_tag.png",
+      "category": "ui_economy",
+      "labelZh": "枪械商城",
+      "labelEn": "Shop",
+      "usage": "枪械商城导航与商品标识",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFD166"
+    },
+    {
+      "id": "ui_gunsmith",
+      "file": "ui_gunsmith.png",
+      "category": "ui_economy",
+      "labelZh": "枪匠台",
+      "labelEn": "Gunsmith",
+      "usage": "枪匠改枪入口图标",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFFFFF"
+    },
+    {
+      "id": "ui_dogtag",
+      "file": "ui_dogtag.png",
+      "category": "ui_economy",
+      "labelZh": "玩家中心 / 战绩",
+      "labelEn": "Player Center",
+      "usage": "玩家中心主页与个人战绩",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFFFFF"
+    },
+    {
+      "id": "ui_match",
+      "file": "ui_match.png",
+      "category": "ui_economy",
+      "labelZh": "房间大厅",
+      "labelEn": "Room Lobby",
+      "usage": "加入/匹配大厅入口图标",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#7FD4FF"
+    },
+    {
+      "id": "ui_settings",
+      "file": "ui_settings.png",
+      "category": "ui_economy",
+      "labelZh": "设置",
+      "labelEn": "Settings",
+      "usage": "HUD/快捷键本机设置入口",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#C8D4E3"
+    },
+    {
+      "id": "mode_td",
+      "file": "mode_td.png",
+      "category": "modes",
+      "labelZh": "团队死斗 (td)",
+      "labelEn": "TDM",
+      "usage": "房间卡片与顶部记分条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFFFFF"
+    },
+    {
+      "id": "mode_dom",
+      "file": "mode_dom.png",
+      "category": "modes",
+      "labelZh": "据点争夺 (dom)",
+      "labelEn": "DOM",
+      "usage": "房间卡片与顶部记分条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#63C5FF"
+    },
+    {
+      "id": "mode_snd",
+      "file": "mode_snd.png",
+      "category": "modes",
+      "labelZh": "爆破模式 (snd)",
+      "labelEn": "SND",
+      "usage": "房间卡片与顶部记分条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFB020"
+    },
+    {
+      "id": "mode_ffa",
+      "file": "mode_ffa.png",
+      "category": "modes",
+      "labelZh": "个人死斗 (ffa)",
+      "labelEn": "FFA",
+      "usage": "房间卡片与顶部记分条",
+      "size": [
+        64,
+        64
+      ],
+      "tintableWhiteMask": true,
+      "defaultTint": "#FFD166"
+    }
+  ]
+}
