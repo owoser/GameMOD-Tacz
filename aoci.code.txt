@@ -2,7 +2,7 @@
 
 ===E:/code/LL3/Plugins/Game/===
 .gitattributes[FV4T]: F:自动识别文本，并固定兼容补丁的换行与空白检查策略 | R:code:compat/tacz/Prepare-Provider.ps1,code:compat/hologramlib/build-native-preview.ps1 | A:* text=auto；compat/**/*.patch text eol=lf whitespace=-blank-at-eol | S:统一 diff 的单空格上下文行是 git apply 所需格式，不得当尾空白删除。
-.gitignore[FV4T]: F:隔离 Git 工作树中的构建、编辑器、测试和本机运行产物 | R:code:xmake.lua,code:AGENT.md | A:忽略根级 .xmake、build、bin、.dsh；忽略 E2E 输出、截图和日志；忽略 SQLite 主文件及 WAL/SHM 旁车 | S:-
+.gitignore[FV4T]: F:隔离Git工作树中的构建、分发打包、编辑器、测试和本机运行产物 | R:code:xmake.lua,code:AGENT.md,code:scripts/build-release.ps1 | A:忽略根级.xmake、build、bin、dist、.dsh；忽略E2E输出截图与SQLite主/WAL/SHM文件 | S:-
 AGENT.md[SG7T]: F:规定官方依赖、LL>=26.60.14目标范围、TaCZ beta.2+、SGPK源码接入、全客户端UI与AOCI维护门禁 | R:code:AGENTS.md,code:README.md,code:docs/VERIFICATION.md,code:version.json,code:lip.toml | A:MCNAPI,Be.D.D.,aoci_maintain,AttachmentLock,Actor::$lerpMotion | S:LL 26.60.14发版前暂保26.60.13基线(#393已合入)；SGPK v1.3.0纯MIT源码编入；不维护私有前置，反馈与发版须授权；废弃箱子与表单UI
 AGENTS.md[SG8S]: F:为代理定义 AOCI 认知建立、刷新和维护的仓库接入规则，分离托管区块与项目约定 | R:code:AGENT.md | A:会话合同取 aoci_rules；请求完整认知用 aoci_overview；最终稳定后用 aoci_maintain，按当前批次提交 aoci_update_entry；初建和恢复遵从实时 Guide | S:已知压缩后旧认知与摘要不可复用：用新事件发起完整 context_compaction Overview，按游标读完，仅以新正文证明一次；交付验真不等于严格证明或治理对齐。维护不得自裁批次；剩余项从新 preimage 续领，证据不足不猜写。项目约定不得改写托管区；本机 MCP 只走项目级配置。
 CHANGELOG.md[SV4T]: F:记录从 TDM 测试版、1.0.0 历史发行到官方前置和新编号规则的改动 | R:code:version.json,code:README.md,code:docs/VERIFICATION.md | A:Unreleased,1.0.0,0.1.0 | S:-
@@ -137,6 +137,7 @@ manifest.json[FU4L]: F:声明客户端正式定稿75枚64x64战地xCOD军工扁�
 
 ===E:/code/LL3/Plugins/Game/scripts/===
 generate_client_icons.py[XU4L]: F:以8倍超采样Alpha画布生成75枚客户端正式定稿战地xCOD军工风PNG图标（含主爆头kill_headshot）、清单及总览图 | R:code:resources/client/icons/manifest.json,code:docs/TECHNICAL_DESIGN.md | A:AlphaCanvas,ICONS,CATEGORIES,build_catalog_sheet,export_final_icons,main | S:单通道缩Alpha合并纯白防黑边；ring擦除保内实心；导出前清旧PNG与batch-*目录
+build-release.ps1[OV6S]: F:校验version.json与lip.toml并按双端规范构建打包客户端.mcmod、服务端.zip及SHA256SUMS到dist/ | R:code:version.json,code:lip.toml,code:xmake.lua,code:.gitignore | A:-ValidateOnly,-PackageOnly,-Side(all|server|client),New-DeterministicZip | S:客户端.mcmod必须将manifest/DLL直接平铺在归档根目录供LeviLauncher/lip安装为mods/GameMOD-Tacz/；服务端.zip保留GameMOD-Tacz/外层目录；脚本永不自动改版本号、打tag或推Release
 
 ===E:/code/LL3/Plugins/Game/resources/items/===
 manifest.json[FU6S]: F:声明16件gamemod专属功能物品定稿清单(套装A战术军工像素风32x32)、槽位规则与安全属性 | R:code:docs/TECHNICAL_DESIGN.md | A:gamemod:lobby_hub,gamemod:host_console,gamemod:leave_room,gamemod:admin_panel,gamemod:wand_bounds,gamemod:setup_save | S:全16件禁创造破坏并锁槽(lock_in_slot)；leave_room二次确认防误触；局内成员槽8撤离、房主槽7控制台+槽8撤离；setup_save导出.sgpk模板

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-05T03:43:23Z",
-  "updated_at": "2026-12-07T14:59:33Z",
+  "updated_at": "2026-12-07T15:55:13Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -11,9 +11,9 @@
     },
     ".gitignore": {
       "role": "index",
-      "sha256": "7b9907c1daa101837d42170e0e53eb5bf182b18f244078802fb45358a0c0d66c",
-      "size": 352,
-      "normalized_sha256": "7b9907c1daa101837d42170e0e53eb5bf182b18f244078802fb45358a0c0d66c"
+      "sha256": "e2ae8ec8181ce971f2fa00ebb82fd25b38e893cbd6ad1ef649bbe1b9515f238b",
+      "size": 359,
+      "normalized_sha256": "e2ae8ec8181ce971f2fa00ebb82fd25b38e893cbd6ad1ef649bbe1b9515f238b"
     },
     "AGENT.md": {
       "role": "index",
@@ -41,9 +41,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "ba349e359d96c1b57475c1993d18892c5bd06cb4aef132ed75dd95ee3e36b5db",
-      "size": 46195,
-      "normalized_sha256": "ba349e359d96c1b57475c1993d18892c5bd06cb4aef132ed75dd95ee3e36b5db"
+      "sha256": "84cec6d7df4846a95b3379f665f2d3e4fe200ca9c86d538699d43d024bb4ef7c",
+      "size": 46715,
+      "normalized_sha256": "84cec6d7df4846a95b3379f665f2d3e4fe200ca9c86d538699d43d024bb4ef7c"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -188,6 +188,12 @@
       "sha256": "bb0a29103d960485a07ab61d6b9b113376f639944fa9e8d2b2430ec499d11107",
       "size": 5526,
       "normalized_sha256": "cbcf3901c2d3ef6de14699749d701d15242a7c24dff359bf3bdf94b472a15c8b"
+    },
+    "scripts/build-release.ps1": {
+      "role": "index",
+      "sha256": "49d901328630053d9a75d11862fb2fe82425acadd22308cb546106b7cb787831",
+      "size": 8750,
+      "normalized_sha256": "49d901328630053d9a75d11862fb2fe82425acadd22308cb546106b7cb787831"
     },
     "scripts/generate_client_icons.py": {
       "role": "index",
