@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-05T03:43:23Z",
-  "updated_at": "2026-12-06T20:06:11Z",
+  "updated_at": "2026-12-07T14:59:33Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -17,9 +17,9 @@
     },
     "AGENT.md": {
       "role": "index",
-      "sha256": "2d254dfebf55713558ece370764c887f6475d6e25c1393f84a228a0208761643",
-      "size": 4610,
-      "normalized_sha256": "2d254dfebf55713558ece370764c887f6475d6e25c1393f84a228a0208761643"
+      "sha256": "56c883e07c780acd172be680329c88daf83af38b106e1f4769334e8a89db8c8a",
+      "size": 5098,
+      "normalized_sha256": "56c883e07c780acd172be680329c88daf83af38b106e1f4769334e8a89db8c8a"
     },
     "AGENTS.md": {
       "role": "index",
@@ -35,15 +35,15 @@
     },
     "README.md": {
       "role": "index",
-      "sha256": "fbde22261154340d6ef4f5073165e1bf0f714ec47fbc89cbd17c08375f4c7555",
-      "size": 12564,
-      "normalized_sha256": "fbde22261154340d6ef4f5073165e1bf0f714ec47fbc89cbd17c08375f4c7555"
+      "sha256": "7e8ac11f0d6fdafa3d4d38b9485984d4609b7ab26247d9216412faf56bca90c7",
+      "size": 13352,
+      "normalized_sha256": "7e8ac11f0d6fdafa3d4d38b9485984d4609b7ab26247d9216412faf56bca90c7"
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "7d00d7e7d786076e914e8705380ec2ed01bfb323630d4f76a5b98ecadcbc9fab",
-      "size": 45598,
-      "normalized_sha256": "7d00d7e7d786076e914e8705380ec2ed01bfb323630d4f76a5b98ecadcbc9fab"
+      "sha256": "ba349e359d96c1b57475c1993d18892c5bd06cb4aef132ed75dd95ee3e36b5db",
+      "size": 46195,
+      "normalized_sha256": "ba349e359d96c1b57475c1993d18892c5bd06cb4aef132ed75dd95ee3e36b5db"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -131,9 +131,9 @@
     },
     "compat/tacz/README.md": {
       "role": "index",
-      "sha256": "0d0c4ce3c5e3520018b2d4da90d1674b38583f051cb32a243906eb85c57b1e60",
-      "size": 1497,
-      "normalized_sha256": "0d0c4ce3c5e3520018b2d4da90d1674b38583f051cb32a243906eb85c57b1e60"
+      "sha256": "c778ad9c88144dc30cfffc1fdb2da7aebe803c6c272c673d3e576cde945f3156",
+      "size": 2104,
+      "normalized_sha256": "c778ad9c88144dc30cfffc1fdb2da7aebe803c6c272c673d3e576cde945f3156"
     },
     "compat/tacz/RefitPolicyAbi.h": {
       "role": "index",
@@ -143,15 +143,21 @@
     },
     "docs/TECHNICAL_DESIGN.md": {
       "role": "index",
-      "sha256": "ad0a4a9e05dd0e7de7a7f5bae1153e0306284c450e219e15719aed1fcff50d7a",
-      "size": 196964,
-      "normalized_sha256": "ad0a4a9e05dd0e7de7a7f5bae1153e0306284c450e219e15719aed1fcff50d7a"
+      "sha256": "d68227baf87a9df9b196e5a2bedaab449ceff96f99d726b677b82e69911582a8",
+      "size": 205730,
+      "normalized_sha256": "d68227baf87a9df9b196e5a2bedaab449ceff96f99d726b677b82e69911582a8"
     },
     "docs/VERIFICATION.md": {
       "role": "index",
       "sha256": "c91e81c8d5d8e9795cad3049ee2cf4a5b1f5a9bf6770341644190283d4eeb281",
       "size": 4873,
       "normalized_sha256": "c91e81c8d5d8e9795cad3049ee2cf4a5b1f5a9bf6770341644190283d4eeb281"
+    },
+    "lip.toml": {
+      "role": "index",
+      "sha256": "5a29c5d73e2956ffc116ee37325fc8d27afe6f20cf556e82bacac47566b2bd31",
+      "size": 1842,
+      "normalized_sha256": "5a29c5d73e2956ffc116ee37325fc8d27afe6f20cf556e82bacac47566b2bd31"
     },
     "manifest.json": {
       "role": "index",

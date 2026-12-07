@@ -1,0 +1,41 @@
+format = 4
+id = "github.com/owoser/GameMOD-Tacz"
+# 目标发行版本对应 LeviLamina 26.60.14 修订 1；待 LL 26.60.14 正式发布后同步更新 version.json 与 xmake.lua
+version = "26.60.14001"
+
+[info]
+name = "GameMOD-Tacz"
+description = "面向 Minecraft 基岩版（LeviLamina）与 TaCZ-Bedrock 的专用枪战竞技小游戏双端模组（动态模板开房、内置 AI、观战与全配套客户端 UI/HUD）。"
+tags = ["game", "minigame", "pvp", "tacz"]
+
+# 双端条目均位于默认 variant ""（LeviLamina 自 26.60.8 起不再使用 #client variant），
+# lip 会根据当前工作区的 side（server / client）自动选择对应条目。
+[[variants.""]]
+side = "server"
+platform = "win-x64"
+preserve = ["mods/GameMOD-Tacz/config/", "mods/GameMOD-Tacz/data/"]
+
+[variants."".deps]
+# 需要 LeviLamina 26.60.14+ 导出的 Actor::$lerpMotion（LiteLDev/mcapi-requests#393）
+"github.com/LiteLDev/LeviLamina" = ">=26.60.14 <26.61.0"
+"github.com/MRUIAW/TACZ-Bedrock" = ">=1.2.0-beta.2 <2.0.0"
+# 注意：HologramLib（github.com/Ieckseyr/HologramLib）v26.60.8 标签内 tooth.json 的 version 字段仍停在 26.60.2，
+# 为避免 lip 依赖求解失败暂不在此硬锁版本号；由服务端 manifest.json 与启动 ABI 校验强制要求安装 26.60.8+。
+
+[[variants."".assets]]
+type = "zip"
+urls = ["https://{{id}}/releases/download/v{{version}}/GameMOD-Tacz-server-v{{version}}.zip"]
+place = [{ src = "GameMOD-Tacz/", dest = "mods/GameMOD-Tacz/" }]
+
+[[variants.""]]
+side = "client"
+platform = "win-x64"
+preserve = ["mods/GameMOD-Tacz/config/"]
+
+[variants."".deps]
+"github.com/LiteLDev/LeviLamina" = ">=26.60.14 <26.61.0"
+"github.com/MRUIAW/TACZ-Bedrock" = ">=1.2.0-beta.2 <2.0.0"
+
+[[variants."".assets]]
+type = "mcmod"
+urls = ["https://{{id}}/releases/download/v{{version}}/GameMOD-Tacz-client-v{{version}}.mcmod"]

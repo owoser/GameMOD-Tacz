@@ -13,10 +13,10 @@
 
 | 模块 | 核心设计（定稿规范） |
 | --- | --- |
-| **地图模板动态开房** | 彻底替代静态常驻房间。外部地图/建筑导入交由服主自由选择第三方建筑工具（推荐 `CALL` 等）摆放到世界，GameMOD 仅负责框选保存相对坐标地图模板（基于 [Cascatelle/StructGenPack](https://github.com/Cascatelle/StructGenPack) 高压缩 `.sgpk` + `.json`）与动态房间全生命周期；玩家随时选图排队建房，由固定槽位网格池自动分配（默认生成在**距大厅 `3000` 格开外**，且两房净距 **`≥ 600` 格**，严格大于 URDE 512 格上限）。后台工作线程经 `sgpk::Reader` 解码并跳过空气，主线程按毫秒时间片微批写块（MSPT 自适应降速，硬保 20 TPS）。支持**同图热复用缓存（默认，3~5 分钟秒开 + 脏块精准还原）**与**立刻拆除**双策略。 |
+| **地图模板动态开房** | 彻底替代静态常驻房间。外部地图/建筑导入交由服主自由选择第三方建筑工具（推荐 `CALL` 等）摆放到世界，GameMOD 仅负责框选保存相对坐标地图模板（基于 [Cascatelle/StructGenPack](https://github.com/Cascatelle/StructGenPack) **`v1.3.0` 源码接入**、纯 MIT 协议、高压缩 `.sgpk` + `.json`）与动态房间全生命周期；玩家随时选图排队建房，由固定槽位网格池自动分配（默认生成在**距大厅 `3000` 格开外**，且两房净距 **`≥ 600` 格**，严格大于 URDE 512 格上限）。后台工作线程经 `sgpk::Reader` 解码并跳过空气，主线程按 **64×64 宏块滚动租约 + 毫秒时间片微批**写块（3-Pass 含水层与延迟方块实体、容器拆除先逐槽清空防掉落，MSPT 自适应降速硬保 20 TPS）。支持**同图热复用缓存（默认，3~5 分钟秒开 + 脏块精准还原）**与**立刻拆除**双策略。 |
 | **6 位房间码与房主控制** | 每个动态房间生成唯一 **6 位纯数字房间码**，无论房间是否设密均可凭码免密直入（私密 AI 练枪房除外）。房主可配置密码、访问权限、模式、AI 假人数量与难度（支持 1v5 等非对称练枪）、爆炸破坏与碎玻璃独立开关（严格受管理员模板上限约束）。 |
 | **房间观战系统** | 房主建房及局内可随时开关「允许观战 / 禁止观战」，房间大厅实时展示观战状态并提供 **「加入战斗」 / 「观看对局」** 双按钮。开启观战时**无视房间密码与满员状态**直入观看；观战者保持 `Adventure` 完整物品栏（槽 8 保留撤离信标）、飞行穿墙无碰撞、折叠碰撞箱绝不挡 TaCZ 子弹，并通过 HologramLib `IViewOverride` 实现**参战者不可见、观战者互相可见**。 |
-| **内置 AI 假人补位** | 基于 BDS 原生 `SimulatedPlayer`（及 `TaCZ beta.2+` 官方 `IGunOperator`）内置轻量 `BotManager`，零第三方假人插件依赖。支持手动投放、自动补位、真人中途加入优先顶替退出，以及从管理员预设套装池随机抽装；单人/私密 AI 练枪房**不计入全服战绩榜与经济奖励**。 |
+| **内置 AI 假人补位** | 基于 BDS 原生 `SimulatedPlayer` 与 `TaCZ 1.2.0-beta.2+` 官方 `IGunOperator` 内置轻量 `BotManager`，零第三方假人插件依赖。支持手动投放、自动补位、真人中途加入优先顶替退出，以及从管理员预设套装池随机抽装；单人/私密 AI 练枪房**不计入全服战绩榜与经济奖励**。 |
 | **16 件专属功能物品** | 全面弃用原版替代物品，采用定稿 **套装 A（战术军工像素风，32×32）** 专属 `gamemod:*` 物品（见 [manifest.json](resources/items/manifest.json) 与 [定稿预览图](resources/items/preview_set_a_final.png)）。全员禁创造破坏、锁槽不可丢弃、状态切换幂等重发防重复；对局内全员**槽 8 保留撤离信标（二次确认防误触）**，房主**槽 7 保留房主控制台**。 |
 | **可视化枪匠 / 商城 / 物资中心** | 配套客户端三栏 COD 风格枪匠台（6 大配件槽自由装配 + TaCZ 官方 SDK 实时属性条 + 受保护大厅手持 3D 检视），服务端 `WhitelistAuditor` 100% 权威校验 + `AttachmentLock` 锁枪防绕过；内置击杀点与竞技币双币种商城与物资中心，所有交易走 SQLite 原子事务与审计流水。 |
 | **优雅停服与崩服自愈** | 拦截原生 `stop` 控制台指令并提供 `/gamestop`：拒绝新连接 → 销毁 Bot → 优雅踢出全员 → 0 玩家高速模式清空全部动态/缓存地图 → 落盘退出 BDS；硬崩重启由 `slot_ledger.json` 自动后台清理烂尾槽位，玩家重启首次重连一律清空残留物品并传送回全局大厅。 |
@@ -31,24 +31,24 @@
 | 组件 | 目标版本 | 安装侧 | 说明 |
 | --- | --- | --- | --- |
 | **Minecraft BDS / 客户端** | 服务端 `1.26.60.6` · Windows 客户端 `1.26.60.05` | 服务端 + 客户端 | 不要混搭 `26.60.*` 补丁版本 |
-| **LeviLamina** | [26.60.13](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.13) | 服务端 + 客户端 | 服务端与客户端分别按对应 `target_type` 构建 |
+| **LeviLamina** | **`>=26.60.14 <26.61.0`**（含已合入的 `mcapi-requests#393`；见 [lip.toml](lip.toml)） | 服务端 + 客户端 | 服务端与客户端分别按对应 `target_type` 构建（待 `26.60.14` 发版后同步切换 SDK） |
 | **HologramLib** | 官方 [26.60.8](https://ieckseyr.github.io/HologramLib/abi/levilamina/) | 服务端 | 用于 OP 选点 3D 可视化、复活隐身、观战定向隐身（`IViewOverride`）与受击表现；不用于箱子/侧边栏 UI |
-| **TaCZ-Bedrock** | 当前基线：官方 [1.2.0-beta.1](https://github.com/MRUIAW/TACZ-Bedrock)<br>演进目标：含正式 C++ SDK 的 `beta.2+` | 服务端 + 客户端 | 需双端同步一致的枪包；不维护私有 TaCZ 分支 |
-| **URDE** | `1.1.0` | 服务端 + 客户端 | TaCZ-Bedrock 官方前置（支持最高 512 格远距实体渲染/同步且不拉高 `tick-distance`） |
-| **StructGenPack (`SGPK`)** | `v1.1.0`（静态库 `sgpk.lib`，MIT 授权接入） | 服务端（静态链接） | 零 BDS 依赖的高性能 `.sgpk` 结构编解码库（[Cascatelle/StructGenPack](https://github.com/Cascatelle/StructGenPack)） |
+| **TaCZ-Bedrock** | 官方 **[>=1.2.0-beta.2 <2.0.0](https://github.com/MRUIAW/TACZ-Bedrock/releases/tag/v1.2.0-beta.2)** | 服务端 + 客户端 | 含正式 C++ API SDK（`tacz::api`）；需双端同步一致的枪包，不维护私有 TaCZ 分支 |
+| **URDE** | `1.1.0`（`>=1.1.0 <2.0.0`） | 服务端 + 客户端 | TaCZ-Bedrock 官方前置（支持最高 512 格远距实体渲染/同步且不拉高 `tick-distance`） |
+| **StructGenPack (`SGPK`)** | **`v1.3.0`**（纯 MIT 协议，**源码接入**） | 服务端（源码编入） | 零 BDS 依赖的高性能 `.sgpk` 结构编解码库（[Cascatelle/StructGenPack](https://github.com/Cascatelle/StructGenPack)），与主工程 C++23 统一编译 |
 | **GameMOD-Tacz** | 服务端 + 配套客户端（同仓同步版本） | **服务端 + 客户端（强制）** | 客户端强制准入，不提供无客户端回退 |
 
 ### 部署与运维注意事项
 
 - **专服存档与性能强烈推荐（由服主自行配置，插件不自动修改世界生成器）**：
   - 强烈建议使用**虚空超平坦存档**（仅保留全局大厅岛屿，其余为空地），以获得最快的动态地图生成/清理速度与最小的 LevelDB 存档体积；
-  - 建议在专服关闭原版生物自然生成（`/gamerule domobspawning false`）、天气变化与日夜循环，避免实体占用主线程拉低 TPS；
+  - 建议在专服关闭原版生物自然生成（`/gamerule domobspawning false`）、**火焰蔓延（`/gamerule dofiretick false`）**、天气变化与日夜循环，避免实体与火焰扩散干扰对局或拉低 TPS；
   - **模拟距离与远距狙击最优配置**：在 `server.properties` 中保持 **`tick-distance = 4`（最低 CPU 损耗）** 与 `view-distance = 12~16`（覆盖单张地图跨度）；配合双端官方 `URDE`（最高 512 格实体同步与渲染）及动态房间 `≥ 600` 格边界净距，既可低开销远距狙击，又能彻底隔绝相邻房间的实体包泄漏。
 - **安装与更新**：
-  - 将构建好的服务端模组目录放入 `mods/`，客户端配套模组同步安装至玩家端（发布版本见 [GitHub Releases](https://github.com/owoser/GameMOD-Tacz/releases)）；
+  - 仓库已提供 `lip` format 4 清单 [lip.toml](lip.toml)（锁定双端依赖 `LeviLamina >=26.60.14 <26.61.0`、`TACZ-Bedrock >=1.2.0-beta.2 <2.0.0`）；服务端另需安装官方 `HologramLib 26.60.8+`（`lip install github.com/Ieckseyr/HologramLib` 或手动解压）。亦可从 [GitHub Releases](https://github.com/owoser/GameMOD-Tacz/releases) 手动解压服务端/客户端包至 `mods/`；
   - 更新前务必备份世界与 `plugins/GameMOD-Tacz/config/`、`data/`，不要热卸载 DLL；停服推荐直接使用 `stop` 或 `/gamestop`，等待动态地图清理完成后自动退出。
 - **TaCZ 破坏配置说明**：
-  - 前期基线版（`beta.1`）仍建议测试确认地图防护策略；动态模板体系落地后，TaCZ 可保持 `destroyGlass = true`、`explosiveAmmoDestroysBlock = true`，由 GameMOD 按**管理员模板上限 + 房主独立开关**逐房裁决爆炸破坏与碎玻璃（全局大厅与默认房间均关闭）。
+  - 接入 `TaCZ 1.2.0-beta.2+` 与动态模板体系后，TaCZ 可保持 `destroyGlass = true`、`explosiveAmmoDestroysBlock = true`，由 GameMOD 按**管理员模板上限 + 房主独立开关**逐房裁决爆炸破坏与碎玻璃（全局大厅与默认房间均关闭）；火焰蔓延建议由服主通过 `/gamerule dofiretick false` 关闭。
 - **素材授权提示**：
   - TaCZ 默认枪包及部分内置素材适用非商业、禁止演绎许可（CC BY-NC-ND 4.0）；商用服务器请先确认枪包、地图及其他素材各自的授权。
 
@@ -91,7 +91,7 @@ xmake build -y
 pwsh -NoProfile -File tests/unit/run_unit_tests.ps1
 ```
 
-需要 `xmake`、LLVM `clang-cl` 和 MSVC 工具链。服务端目标固定使用 LeviLamina `26.60.13` SDK，构建产物位于 `bin/GameMOD-Tacz/`；当前[版本配置](version.json)为 `26.60.13001`（SDK `26.60.13`、修订 `1`，开发构建不代表已正式发布）。
+需要 `xmake`、LLVM `clang-cl` 和 MSVC 工具链。后续正式目标支持 **LeviLamina `>=26.60.14 <26.61.0`**（见 [lip.toml](lip.toml)，`26.60.14` 预计发布后同步将 `xmake.lua` 与 `version.json` 切换至 `26.60.14` / `26.60.14001`）；在 `26.60.14` 入库前，当前仓库暂保 LeviLamina `26.60.13` 构建基线（[版本配置](version.json) `26.60.13001`，构建产物位于 `bin/GameMOD-Tacz/`，开发构建不代表已正式发布）。
 
 ### 相关文档与素材索引
 

@@ -3,19 +3,19 @@
 ## 开工前
 
 - 本仓是 Minecraft 基岩版的 Windows x64 服务端原生插件，业务代码在 `src/`。先读 [使用说明](README.md)、[技术设计](docs/TECHNICAL_DESIGN.md) 与任务涉及的实现；测试和版本结论以 [验收记录](docs/VERIFICATION.md) 为准。不要将设计草案接口当作运行时契约。
-- 主插件使用 C++23、clang-cl、xmake。当前构建固定使用 [LeviLamina 26.60.13](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.13) 服务端 SDK，运行目标是 BDS 1.26.60.6、LeviLamina 26.60.13 和基岩版客户端 1.26.60.05；编译目标、历史测试和本次运行验收不能混为一谈。其他补丁版本或 Android、iOS、主机支持须分别验证。
+- 主插件使用 C++23、clang-cl、xmake。后续目标支持范围为 **LeviLamina `>=26.60.14 <26.61.0`**（含已合入的 `Actor::$lerpMotion` 导出，见 [lip.toml](lip.toml)）；在 `26.60.14` 正式发版入库前，[xmake.lua](xmake.lua) 与 [version.json](version.json) 暂保 `26.60.13` 以维持当前可编译基线，发版后立即切换。运行目标是 BDS 1.26.60.6、LeviLamina `>=26.60.14 <26.61.0` 和基岩版客户端 1.26.60.05；编译目标、历史测试和本次运行验收不能混为一谈。其他补丁版本或 Android、iOS、主机支持须分别验证。
 - 原生 ABI 只走核实过的公开符号或明确声明的兼容接口。若编译/链接确认功能必需且缺少 MCNAPI 导出，立即停下该开发，汇总 MSVC 修饰符号、所需类、平台和理由，按 [LiteLDev/mcapi-requests #352](https://github.com/LiteLDev/mcapi-requests/issues/352) 提报；不绕过，不使用猜测偏移或伪造导出。常规语法、依赖和工具链错误不按缺符号上报。
 
 ## 实现与数据
 
 - 游戏玩法及房间状态由服务端决定。新点位必须携带维度；跨房、跨维度和过期会话不能互相影响。库存替换前完成持久化快照；恢复失败时保留活动快照供排查，不删除记录来解除阻塞。校验 TaCZ 白名单和会话后才能写装备，不接受客户端提供的整份枪械标签。
-- 当前部署只采用官方前置：TaCZ-Bedrock 锁定 1.2.0-beta.1，beta.2 等正式 SDK 发布后再接入；上游 dev 只用于审查，反馈需当次授权；不构建、部署或维护私有 TaCZ 分支。原上游 `#1`（改枪前事件）与 `#2`（爆炸前置事件）由插件侧自行实现（`AttachmentLock` 封锁 + `ExplodeComponent::explode` 局部防炸 + `Actor::$lerpMotion` 击退拦截，已提交 [LiteLDev/mcapi-requests#393](https://github.com/LiteLDev/mcapi-requests/issues/393)）。全部玩家 UI、改枪（枪匠台）、选队、套装预览与局内 HUD 已确立由配套客户端全面接管，不再设计或维护箱子 UI（`IContainerMenu`）与表单 UI（`ll::form`），不维护 HologramLib 兼容分支、不额外部署私有 DLL；仓库早期服务端原型中遗留的箱子/表单代码待配套客户端底座落地时清理移除。
+- 当前部署只采用官方前置：TaCZ-Bedrock 升级为官方 **`1.2.0-beta.2+`**（`>=1.2.0-beta.2 <2.0.0`，含正式 C++ SDK `tacz::api`，上游 `#4` 已关闭完成）；上游 `dev` 只用于审查，反馈需当次授权；不构建、部署或维护私有 TaCZ 分支。原上游 `#1`（改枪前事件）与 `#2`（爆炸前置事件）由插件侧自行实现（`AttachmentLock` 封锁 + `ExplodeComponent::explode` 局部防炸 + `Actor::$lerpMotion` 击退拦截，[LiteLDev/mcapi-requests#393](https://github.com/LiteLDev/mcapi-requests/issues/393) 已合并关闭，随 LL `26.60.14` 发版导出）。地图模板编解码采用 `StructGenPack (SGPK) v1.3.0`（纯 MIT 协议）**源码编入**。全部玩家 UI、改枪（枪匠台）、选队、套装预览与局内 HUD 已确立由配套客户端全面接管，不再设计或维护箱子 UI（`IContainerMenu`）与表单 UI（`ll::form`），不维护 HologramLib 兼容分支、不额外部署私有 DLL；仓库早期服务端原型中遗留的箱子/表单代码待配套客户端底座落地时清理移除。
 - `build/`、`bin/`、`.xmake/`、`compat/**/.stage/`、本机 `.dsh/`、运行数据库和测试数据不纳入源码变更。临时构建/调试日志写进 `build/logs/`；发行验收日志可按版本留档，完结后可清理重复日志。
 
 ## 验证与交付
 
 - C++ 修改跑 `xmake build -y`；核心规则和数据层跑 `pwsh -NoProfile -File tests/unit/run_unit_tests.ps1`。涉及房间、真实 TaCZ 或库存的变更，按 [Be.D.D. 测试说明](tests/e2e/README.md) 在隔离回环测试服和专用客户端克隆验证，不改生产世界、日常客户端、玩家数据或其他项目。区分 `/damage` 流程用例与真实客户端触发的枪弹用例。
-- 只有当次用户明确授权才提交或推送发行版。发布前核对 [版本记录](version.json) 的 `version`、`leviLaminaVersion`、`revision`，以及构建后的 manifest、Git 标签与发行包 SHA-256；`version` 的末段按 SDK 补丁号 × 1000 + 修订号计算。不打包私有前置 DLL，不用未通过的回归冒充正式验收。
+- 只有当次用户明确授权才提交或推送发行版。发布前核对 [版本记录](version.json) 的 `version`、`leviLaminaVersion`、`revision` 与 [lip.toml](lip.toml) 的版本/依赖范围（`LeviLamina >=26.60.14 <26.61.0`），以及构建后的 manifest、Git 标签与发行包 SHA-256；`version` 的末段按 SDK 补丁号 × 1000 + 修订号计算。不打包私有前置 DLL，不用未通过的回归冒充正式验收。
 
 ## 自动迭代与 AOCI
 
