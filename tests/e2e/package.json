@@ -1,9 +1,9 @@
 {
-  "name": "gamemod-tacz-e2e",
+  "name": "bedrockops-e2e",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Be.D.D. 0.4.0 + bedboo end-to-end test harness for GameMOD-Tacz",
+  "description": "Be.D.D. 0.4.0 + bedboo end-to-end test harness for 基岩行动 (Bedrock Ops)",
   "engines": {
     "node": ">=24.0.0"
   },

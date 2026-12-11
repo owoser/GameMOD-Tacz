@@ -1,0 +1,29 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "Bedrock Ops Items (Resources)",
+    "description": "Textures and localized names for the Bedrock Ops utility items.",
+    "uuid": "be0a2d2a-585f-502e-8753-012b8430f404",
+    "version": [
+      1,
+      0,
+      0
+    ],
+    "min_engine_version": [
+      1,
+      21,
+      80
+    ]
+  },
+  "modules": [
+    {
+      "type": "resources",
+      "uuid": "84e9ccf8-d6ae-5940-b4fc-f2d02dc14f95",
+      "version": [
+        1,
+        0,
+        0
+      ]
+    }
+  ]
+}

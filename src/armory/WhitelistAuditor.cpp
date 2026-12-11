@@ -3,7 +3,7 @@
 #include "armory/TaczNbtCodec.h"
 #include "armory/TaczPackCatalog.h"
 
-#include "../../compat/tacz/RefitPolicyAbi.h"
+#include "integration/TaczGateway.h"
 #include "mc/deps/nbt/ByteTag.h"
 #include "mc/deps/nbt/CompoundTag.h"
 #include "mc/deps/nbt/CompoundTagVariant.h"
@@ -22,12 +22,14 @@ std::string readString(CompoundTag const& data, std::string_view key) {
 }
 
 void clearUtilityData(CompoundTag& tag) {
-    tag.erase(TaczNbtCodec::kSandboxMarkerKey);
-    tag.erase(TACZ_REFIT_SESSION_TAG);
+    // Strip obsolete markers from stored templates without depending on the retired ABI.
+    tag.erase("gamemod_tacz_sandbox");
+    tag.erase("gamemod_tacz_refit_session");
     tag.erase("gamemod_tacz_sandbox_session");
     tag.erase("gamemod_tacz_sandbox_item");
     tag.erase(TaczNbtCodec::kItemLockKey);
     tag.erase(TaczNbtCodec::kActionTagKey);
+    tag.erase(TaczNbtCodec::kInspectTempKey);
 }
 
 bool allowedByArmory(ArmoryItem const& attachment, AttachmentSlot slot, ArmoryItem const& base) {
@@ -52,13 +54,31 @@ ArmoryItem const* resolveAttachment(std::string const& id, AttachmentSlot slot, 
     return result;
 }
 
+bool isEnabledGun(ArmoryItem const& base) {
+    return base.enabled && !base.taczEntityId.empty()
+        && (base.category == ArmoryCategory::Primary || base.category == ArmoryCategory::Secondary);
+}
+
+bool matchesTrustedGun(ArmoryItem const& base, ItemStack const& stack, TaczConfig const& cfg) {
+    if (TaczNbtCodec::isRetiredRefitItem(stack) || !TaczNbtCodec::isTaczGun(stack, cfg)) return false;
+    auto const meta = TaczNbtCodec::extractGunMeta(stack);
+    return meta && matchesTemplateGunIdentity(base.taczEntityId, TaczGateway::getGunId(stack), meta->gunId);
+}
+
 std::optional<ItemStack> trustedGun(ArmoryItem const& base, std::string const& trustedTemplateB64, TaczConfig const& cfg) {
-    if (!base.enabled || base.taczEntityId.empty()
-        || (base.category != ArmoryCategory::Primary && base.category != ArmoryCategory::Secondary)) return std::nullopt;
+    if (!isEnabledGun(base)) return std::nullopt;
     auto stack = TaczNbtCodec::decodeItemStack(trustedTemplateB64.empty() ? base.rawItemNbtB64 : trustedTemplateB64);
-    if (!stack || !TaczNbtCodec::isTaczGun(*stack, cfg)) return std::nullopt;
-    auto const meta = TaczNbtCodec::extractGunMeta(*stack);
-    return meta && meta->gunId == base.taczEntityId ? std::move(stack) : std::nullopt;
+    if (!stack || !matchesTrustedGun(base, *stack, cfg)) return std::nullopt;
+    // Audit a private copy: only issued stacks are locked against native modifications.
+    TaczGateway::setAttachmentLock(*stack, false);
+    return stack;
+}
+
+std::optional<ItemStack> factoryGun(ArmoryItem const& base, TaczConfig const& cfg) {
+    if (!isEnabledGun(base)) return std::nullopt;
+    auto stack = TaczGateway::buildGunStack(base.taczEntityId, 0, false);
+    if (!matchesTrustedGun(base, stack, cfg)) return std::nullopt;
+    return stack;
 }
 
 // nullopt denotes a malformed data shape, empty denotes a legitimately vacant slot.
@@ -78,6 +98,40 @@ std::optional<std::string> installedId(CompoundTag const& root, AttachmentSlot s
     return TaczPackCatalog::normalizeId(attId) == attId && attId != "tacz:empty" ? std::optional(attId) : std::nullopt;
 }
 
+std::string_view attachmentItemType(TaczConfig const& cfg) {
+    return cfg.attachmentItemId.empty() ? std::string_view("tacz:attachment") : cfg.attachmentItemId;
+}
+
+bool hasVirtualOemAttachment(CompoundTag const& root, AttachmentSlot slot, std::string_view expectedId,
+                             std::string_view attachmentType) {
+    auto const key = toNbtKey(slot);
+    if (key.empty() || expectedId.empty()) return false;
+    auto const id = installedId(root, slot, attachmentType);
+    if (!id || *id != expectedId) return false;
+    auto const& tag = root[key].get<CompoundTag>()["tag"].get<CompoundTag>();
+    // TaCZ GunItemBuilder writes VirtualOemAttachment as an NBT byte (1b).
+    return tag.contains("VirtualOemAttachment", Tag::Byte) && tag["VirtualOemAttachment"].get<ByteTag>().data == 1;
+}
+
+void sanitizeInstalledAttachment(CompoundTag& installed) {
+    installed["Count"] = ByteTag{1};
+    clearUtilityData(installed);
+    clearUtilityData(installed["tag"].get<CompoundTag>());
+}
+
+CompoundTag const* trustedOemCompound(
+    CompoundTag const* source, AttachmentSlot slot, std::string_view desired, std::string_view attachmentType
+) {
+    if (!source || !hasVirtualOemAttachment(*source, slot, desired, attachmentType)) return nullptr;
+    return &(*source)[toNbtKey(slot)].get<CompoundTag>();
+}
+
+CompoundTag const* trustedOemCompound(
+    std::optional<ItemStack> const& source, AttachmentSlot slot, std::string_view desired, std::string_view attachmentType
+) {
+    return trustedOemCompound(source && source->mUserData ? source->mUserData.get() : nullptr, slot, desired, attachmentType);
+}
+
 AuditResult failure(std::string error) { return {.error = std::move(error)}; }
 
 } // namespace
@@ -93,18 +147,53 @@ bool isAttachmentAllowedForWeapon(
 
 bool isCompatibleAttachment(ArmoryItem const& attachment, AttachmentSlot slot, ArmoryItem const& base,
                             std::string const& trustedTemplateB64, TaczConfig const& cfg) {
-    if (!base.allowModify || !allowedByArmory(attachment, slot, base)
-        || cfg.gunItemId != "tacz:modern_kinetic_gun" || cfg.attachmentItemId != "tacz:attachment") return false;
+    if (!base.allowModify || !allowedByArmory(attachment, slot, base)) return false;
     try {
-        std::string error;
-        auto const catalog = TaczPackCatalog::runtime(error);
-        if (!catalog) return false;
         auto const gun = trustedGun(base, trustedTemplateB64, cfg);
         auto const actual = TaczNbtCodec::decodeItemStack(attachment.rawItemNbtB64);
-        return gun && actual && TaczNbtCodec::isTaczAttachment(*actual, cfg)
-            && TaczNbtCodec::extractAttachmentId(*actual) == attachment.taczEntityId
-            && catalog->allows(base.taczEntityId, slot, attachment.taczEntityId,
-                              TaczNbtCodec::selectedAdapter(*gun->mUserData, slot));
+        if (!gun || !actual || TaczNbtCodec::isRetiredRefitItem(*actual)
+            || !TaczNbtCodec::isTaczAttachment(*actual, cfg)
+            || TaczNbtCodec::extractAttachmentId(*actual) != attachment.taczEntityId
+            || !TaczGateway::allowAttachment(*gun, *actual)) return false;
+
+        std::string error;
+        auto const catalog = TaczPackCatalog::runtime(error);
+        return catalog && catalog->allows(base.taczEntityId, slot, attachment.taczEntityId,
+                                         TaczNbtCodec::selectedAdapter(*gun->mUserData, slot));
+    } catch (std::exception const&) {
+        return false;
+    }
+}
+
+std::vector<std::pair<AttachmentSlot, std::string>> extractFactoryOemAttachments(ArmoryItem const& base, TaczConfig const& cfg) {
+    std::vector<std::pair<AttachmentSlot, std::string>> result;
+    auto const attType = attachmentItemType(cfg);
+    auto collect = [&](std::optional<ItemStack> const& gun) {
+        if (!gun || !gun->mUserData) return;
+        auto const& tag = *gun->mUserData;
+        for (std::size_t i = 0; i < kAttachmentSlotCount; ++i) {
+            auto const slot = static_cast<AttachmentSlot>(i);
+            auto id = installedId(tag, slot, attType);
+            if (!id || !hasVirtualOemAttachment(tag, slot, *id, attType)) continue;
+            auto entry = std::pair{slot, std::move(*id)};
+            if (std::ranges::find(result, entry) == result.end()) result.push_back(std::move(entry));
+        }
+    };
+    // Independent sources: a malformed stored item does not hide valid factory defaults.
+    try { collect(factoryGun(base, cfg)); } catch (std::exception const&) {}
+    try { collect(trustedGun(base, {}, cfg)); } catch (std::exception const&) {}
+    return result;
+}
+
+bool isTrustedVirtualOemAttachment(ArmoryItem const& base, std::string const& trustedTemplateB64,
+                                   TaczConfig const& cfg, AttachmentSlot slot, std::string_view attachmentId) {
+    auto const attType = attachmentItemType(cfg);
+    if (attachmentId.empty() || toNbtKey(slot).empty()) return false;
+    try {
+        if (trustedOemCompound(trustedGun(base, trustedTemplateB64, cfg), slot, attachmentId, attType)) return true;
+        if (trustedOemCompound(factoryGun(base, cfg), slot, attachmentId, attType)) return true;
+        return !trustedTemplateB64.empty()
+            && trustedOemCompound(trustedGun(base, {}, cfg), slot, attachmentId, attType);
     } catch (std::exception const&) {
         return false;
     }
@@ -115,9 +204,6 @@ AuditResult rebuildGunStack(
     std::vector<ArmoryItem> const& allArmory, TaczConfig const& cfg, std::string const& trustedTemplateB64
 ) {
     try {
-        if (cfg.gunItemId != "tacz:modern_kinetic_gun" || cfg.attachmentItemId != "tacz:attachment") {
-            return failure("只支持 TaCZ 1.2.0-beta.1 的真实枪械和配件物品类型");
-        }
         TaczPackCatalog::checkForPackChanges();
         std::string error;
         auto const catalog = TaczPackCatalog::runtime(error);
@@ -127,8 +213,17 @@ AuditResult rebuildGunStack(
         if (!facts || !stack) return failure("基础武器类型、GunId 或枪包数据无法验证：" + base.id);
         auto const original = TaczNbtCodec::extractGunMeta(*stack);
         auto tag = stack->mUserData->clone();
-        auto const attType = cfg.attachmentItemId.empty() ? std::string_view("tacz:attachment") : cfg.attachmentItemId;
-        std::array<std::string, kAttachmentSlotCount> canonical;
+        auto const attType = attachmentItemType(cfg);
+        std::optional<std::optional<ItemStack>> factory;
+        std::optional<std::optional<ItemStack>> armoryFallback;
+        auto findOem = [&](AttachmentSlot slot, std::string const& desired) -> CompoundTag const* {
+            if (auto const* installed = trustedOemCompound(stack, slot, desired, attType)) return installed;
+            if (!factory) factory.emplace(factoryGun(base, cfg));
+            if (auto const* official = trustedOemCompound(*factory, slot, desired, attType)) return official;
+            if (trustedTemplateB64.empty()) return nullptr; // The current template already is the armory row.
+            if (!armoryFallback) armoryFallback.emplace(trustedGun(base, {}, cfg));
+            return trustedOemCompound(*armoryFallback, slot, desired, attType);
+        };
         for (std::size_t i = 0; i < kAttachmentSlotCount; ++i) {
             auto const slot = static_cast<AttachmentSlot>(i);
             auto const key = toNbtKey(slot);
@@ -141,19 +236,29 @@ AuditResult rebuildGunStack(
                 continue;
             }
             auto const* row = resolveAttachment(desired, slot, base, allArmory);
-            if (!row) return failure("配件不在允许白名单或身份不唯一：" + desired);
-            canonical[i] = row->taczEntityId;
-            if (!base.allowModify && *was != canonical[i]) return failure("该武器不可更换配件：" + base.id);
-            auto const adapter = TaczNbtCodec::selectedAdapter(*tag, slot);
-            if (!catalog->allows(base.taczEntityId, slot, canonical[i], adapter)) {
-                return failure("TaCZ 枪包不允许该槽位的配件：" + canonical[i]);
+            auto const& canonical = row ? row->taczEntityId : desired;
+            if (!base.allowModify && *was != canonical) return failure("该武器不可更换配件：" + base.id);
+            // An OEM ID can also appear in the regular catalog. Use the marked virtual compound
+            // in that case too; a free OEM entitlement must never grant a physical attachment.
+            if (auto const* oem = findOem(slot, canonical)) {
+                auto installed = *oem;
+                sanitizeInstalledAttachment(installed);
+                (*tag)[key] = std::move(installed);
+                continue;
             }
+            if (!row) return failure("配件不在允许白名单或身份不唯一：" + desired);
             auto const templateStack = TaczNbtCodec::decodeItemStack(row->rawItemNbtB64);
-            if (!templateStack || !TaczNbtCodec::isTaczAttachment(*templateStack, cfg)
-                || TaczNbtCodec::extractAttachmentId(*templateStack) != canonical[i]) {
+            if (!templateStack || TaczNbtCodec::isRetiredRefitItem(*templateStack)
+                || !TaczNbtCodec::isTaczAttachment(*templateStack, cfg)
+                || TaczNbtCodec::extractAttachmentId(*templateStack) != canonical) {
                 return failure("军械库配件 NBT 与登记身份不一致：" + row->id);
             }
-            if (*was != canonical[i]) {
+            auto const adapter = TaczNbtCodec::selectedAdapter(*tag, slot);
+            if (!TaczGateway::allowAttachment(*stack, *templateStack)
+                || !catalog->allows(base.taczEntityId, slot, canonical, adapter)) {
+                return failure("TaCZ 枪包或运行时不允许该槽位的配件：" + canonical);
+            }
+            if (*was != canonical) {
                 auto compound = TaczNbtCodec::serializeInstalledAttachment(*templateStack);
                 if (!compound) return failure("无法序列化军械库配件：" + row->id);
                 auto& sub = (*compound)["tag"].get<CompoundTag>();
@@ -161,67 +266,21 @@ AuditResult rebuildGunStack(
                 sub.erase("VirtualOemAttachment");
                 (*tag)[key] = std::move(*compound);
             }
-            auto& installed = (*tag)[key].get<CompoundTag>();
-            installed["Count"] = ByteTag{1};
-            clearUtilityData(installed);
-            clearUtilityData(installed["tag"].get<CompoundTag>());
+            sanitizeInstalledAttachment((*tag)[key].get<CompoundTag>());
         }
         clearUtilityData(*tag);
         stack->setUserData(std::move(tag));
         std::string const fireMode = std::ranges::find(facts->fireModes, original->fireMode) != facts->fireModes.end()
             ? original->fireMode : facts->fireModes.front();
-        auto const capacity = catalog->magazineCapacity(base.taczEntityId, canonical[static_cast<std::size_t>(AttachmentSlot::ExtendedMag)]);
+        // The SDK must see the rebuilt attachments, not the template's old magazine.
+        auto const capacity = TaczGateway::queryEffectiveMaxAmmo(*stack);
+        if (capacity <= 0) return failure("TaCZ 无法确认改装后的弹匣容量：" + base.id);
         TaczNbtCodec::fillMagazine(*stack, capacity, facts->chambersRound, fireMode);
         auto baked = TaczNbtCodec::encodeItemStack(*stack);
         if (baked.empty()) return failure("编码审核后武器 NBT 失败");
         return {.ok = true, .bakedItemNbtB64 = std::move(baked), .meta = *TaczNbtCodec::extractGunMeta(*stack)};
     } catch (std::exception const&) {
         return failure("枪械或配件模板 NBT 无法安全读取");
-    }
-}
-
-AuditResult auditGunStack(ItemStack const& stack, ArmoryItem const& base, std::vector<ArmoryItem> const& allArmory,
-                        TaczConfig const& cfg, bool /* strictWhitelist */, std::string const& trustedCurrentGunB64) {
-    try {
-        auto const meta = TaczNbtCodec::extractGunMeta(stack);
-        if (!base.allowModify || !TaczNbtCodec::isTaczGun(stack, cfg) || !meta
-            || base.taczEntityId.empty() || meta->gunId != base.taczEntityId || stack.mCount != 1) {
-            return failure("待校验的枪械类型、GunId 或数量不正确");
-        }
-        std::array<std::string, kAttachmentSlotCount> attachments;
-        auto const attType = cfg.attachmentItemId.empty() ? std::string_view("tacz:attachment") : cfg.attachmentItemId;
-        for (std::size_t i = 0; i < kAttachmentSlotCount; ++i) {
-            auto const slot = static_cast<AttachmentSlot>(i);
-            auto id = installedId(*stack.mUserData, slot, attType);
-            if (!id) return failure("配件物品类型、槽位数据或数量不正确：" + std::string(toNbtKey(slot)));
-            auto const& key = toNbtKey(slot);
-            if (!id->empty()) {
-                auto const& installed = (*stack.mUserData)[key].get<CompoundTag>();
-                auto const& sub = installed["tag"].get<CompoundTag>();
-                if (sub.contains("VirtualOemAttachment") && !sub.contains("VirtualOemAttachment", Tag::Byte)) {
-                    return failure("虚拟原厂配件标记无效");
-                }
-                // Virtual provenance is kept only if it already exists in the trusted template;
-                // a live flag cannot convert generated virtual stock to a physical template.
-                if (sub.contains("VirtualOemAttachment", Tag::Byte)
-                    && sub["VirtualOemAttachment"].get<ByteTag>().data != 0) {
-                    auto const baseline = trustedGun(base, trustedCurrentGunB64, cfg);
-                    if (!baseline || installedId(*baseline->mUserData, slot, attType) != *id) {
-                        return failure("沙盒不能保存新装入的虚拟原厂配件");
-                    }
-                    auto const& stored = (*baseline->mUserData)[key].get<CompoundTag>()["tag"].get<CompoundTag>();
-                    if (!stored.contains("VirtualOemAttachment", Tag::Byte)
-                        || stored["VirtualOemAttachment"].get<ByteTag>().data == 0) {
-                        return failure("沙盒不能修改配件的虚拟原厂来源");
-                    }
-                }
-            }
-            attachments[i] = std::move(*id);
-        }
-        // No live mutable tags, fire mode, adapter selections, variants or ammo are copied.
-        return rebuildGunStack(base, attachments, allArmory, cfg, trustedCurrentGunB64);
-    } catch (std::exception const&) {
-        return failure("待校验的枪械 NBT 无法安全读取");
     }
 }
 

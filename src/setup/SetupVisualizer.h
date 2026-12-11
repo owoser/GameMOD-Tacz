@@ -21,7 +21,8 @@ public:
         std::string const& opUuid,
         std::string const& opName,
         RoomConfig const& draft,
-        std::optional<Location> const& pendingBoundsCorner
+        std::optional<Location> const& cornerA,
+        std::optional<Location> const& cornerB = std::nullopt
     );
     void clear(std::string const& opUuid);
     void clearAll();

@@ -20,6 +20,7 @@ struct AmmoReward {
     int stackLimit = 0;
 };
 
+// Legacy business entry points; SDK-facing code lives in TaczGateway.
 [[nodiscard]] bool isTaczLoaded();
 
 [[nodiscard]] std::string resolveWeaponDisplayName(Player const& attacker);

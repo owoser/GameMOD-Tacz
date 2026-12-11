@@ -134,34 +134,35 @@ function Find-XmakeNlohmannJson {
     return (Join-Path $selected.FullName 'include')
 }
 
-function Find-XmakeSqlite3 {
-    param([string]$PackagesRoot)
+function Find-XmakeStaticPackage {
+    param([string]$PackagesRoot, [string]$Name, [string]$Header)
 
-    $root = Join-Path $PackagesRoot 's\sqlite3'
+    $root = Join-Path $PackagesRoot "$($Name[0])\$Name"
     if (-not (Test-Path $root)) {
-        throw "sqlite3 xmake package cache not found under: $root"
+        throw "$Name xmake package cache not found under: $root"
     }
 
     $scored = @()
     foreach ($verDir in (Get-ChildItem -Path $root -Directory | Sort-Object Name -Descending)) {
         foreach ($hashDir in (Get-ChildItem -Path $verDir.FullName -Directory)) {
             $incPath = Join-Path $hashDir.FullName 'include'
-            $libPath = Join-Path $hashDir.FullName 'lib\sqlite3.lib'
-            if (-not (Test-Path (Join-Path $incPath 'sqlite3.h')) -or -not (Test-Path $libPath)) {
+            $libPath = Join-Path $hashDir.FullName "lib\$Name.lib"
+            $manifestPath = Join-Path $hashDir.FullName 'manifest.txt'
+            if (-not (Test-Path (Join-Path $incPath $Header)) -or -not (Test-Path $libPath) -or
+                -not (Test-Path $manifestPath)) {
                 continue
             }
 
-            $score = 0
-            $manifestPath = Join-Path $hashDir.FullName 'manifest.txt'
-            if (Test-Path $manifestPath) {
-                $manifest = Get-Content -Path $manifestPath -Raw
-                if ($manifest -match 'plat\s*=\s*"windows"') { $score += 100 }
-                if ($manifest -match 'arch\s*=\s*"x64"') { $score += 100 }
-                if ($manifest -match 'runtimes\s*=\s*"MD"') { $score += 50 }
-                if ($manifest -match 'toolchains\s*=\s*"clang-cl"') { $score += 20 }
-                elseif ($manifest -match 'toolchains\s*=\s*"msvc"') { $score += 10 }
-                if ($manifest -match 'shared\s*=\s*false') { $score += 5 }
+            # An import lib or a MinGW / debug / static-CRT build is not a suitable fallback.
+            $manifest = Get-Content -LiteralPath $manifestPath -Raw
+            if ($manifest -notmatch '\bplat\s*=\s*"windows"' -or $manifest -notmatch '\barch\s*=\s*"x64"' -or
+                $manifest -notmatch '\bruntimes\s*=\s*"MD"' -or $manifest -notmatch '\bshared\s*=\s*false' -or
+                $manifest -match '\bdebug\s*=\s*true') {
+                continue
             }
+            $score = if ($manifest -match '\btoolchains\s*=\s*"clang-cl"') { 2 }
+                     elseif ($manifest -match '\btoolchains\s*=\s*"msvc"') { 1 }
+                     else { 0 }
 
             $scored += [pscustomobject]@{
                 Score   = $score
@@ -174,7 +175,7 @@ function Find-XmakeSqlite3 {
 
     $best = $scored | Sort-Object -Property @{ Expression = 'Score'; Descending = $true }, @{ Expression = 'Version'; Descending = $true } | Select-Object -First 1
     if (-not $best) {
-        throw "Could not find a Windows x64 sqlite3 package (include\sqlite3.h + lib\sqlite3.lib) under: $root"
+        throw "Could not find a Windows x64 static /MD $Name package (include\$Header + lib\$Name.lib) under: $root"
     }
     return $best
 }
@@ -186,74 +187,105 @@ $clangCl = Resolve-ClangCl
 Initialize-MsvcEnvironment
 
 $nlohmannInc = Find-XmakeNlohmannJson -PackagesRoot $packagesRoot
-$sqlitePkg = Find-XmakeSqlite3 -PackagesRoot $packagesRoot
+$sqlitePkg = Find-XmakeStaticPackage -PackagesRoot $packagesRoot -Name sqlite3 -Header 'sqlite3.h'
+$minizPkg = Find-XmakeStaticPackage -PackagesRoot $packagesRoot -Name miniz -Header 'miniz\miniz.h'
+$fmtPkg = Find-XmakeStaticPackage -PackagesRoot $packagesRoot -Name fmt -Header 'fmt\format.h'
 
 $sources = @(
-    (Join-Path $repoRoot 'tests\unit\test_core.cpp'),
-    (Join-Path $repoRoot 'src\core\Base64.cpp'),
-    (Join-Path $repoRoot 'src\core\Config.cpp'),
-    (Join-Path $repoRoot 'src\mode\SpawnSelector.cpp'),
-    (Join-Path $repoRoot 'src\mode\ObjectiveRules.cpp'),
-    (Join-Path $repoRoot 'src\storage\JsonStorage.cpp'),
-    (Join-Path $repoRoot 'src\storage\SqliteDb.cpp')
-)
+    'tests\unit\test_core.cpp',
+    'src\core\Base64.cpp',
+    'src\core\Config.cpp',
+    'src\core\I18n.cpp',
+    'src\arena\SgpkTemplateCodec.cpp',
+    'src\arena\SlotPool.cpp',
+    'src\arena\DirtyBlockTracker.cpp',
+    'src\items\FunctionalItems.cpp',
+    'src\economy\EconomyStore.cpp',
+    'src\economy\EconomyService.cpp',
+    'src\mode\SpawnSelector.cpp',
+    'src\mode\ObjectiveRules.cpp',
+    'src\storage\JsonStorage.cpp',
+    'src\storage\SqliteDb.cpp'
+) | ForEach-Object { Join-Path $repoRoot $_ }
 
 foreach ($src in $sources) {
-    if (-not (Test-Path $src)) {
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
         throw "Required source file missing: $src"
     }
 }
 
-$tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("gamemod-tacz-unit-" + [System.Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+$sgpkSources = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'third_party\sgpk\src') -Filter '*.cpp' -File |
+    Sort-Object Name)
+if ($sgpkSources.Count -eq 0) {
+    throw 'No SGPK source files found under third_party/sgpk/src.'
+}
+
+$tempDir = Join-Path $PSScriptRoot ('.l0-' + [System.Guid]::NewGuid().ToString('N'))
+$tempDir = (New-Item -ItemType Directory -Path $tempDir).FullName
 
 $exitCode = 1
 try {
     $testExe = Join-Path $tempDir 'test_core.exe'
-    $objDirArg = "/Fo$tempDir\"
-    $exeOutArg = "/Fe$testExe"
-
-    $clangArgs = @(
+    $commonArgs = @(
         '/nologo',
         '/std:c++23preview',
         '/utf-8',
-        '/W4',
-        '/WX',
         '/EHs',
         '/MD',
         '/DNOMINMAX',
-        "/I$(Join-Path $repoRoot 'src')",
-        '/imsvc', $nlohmannInc,
-        '/imsvc', $sqlitePkg.Include,
-        $objDirArg,
-        $exeOutArg
-    ) + $sources + @(
-        '/link',
-        $sqlitePkg.Lib
+        '/DGAMEMOD_UNIT_TEST',
+        "/I$(Join-Path $repoRoot 'third_party\sgpk\include')",
+        '/imsvc', $minizPkg.Include
     )
 
     Write-Host "[UnitTests] Compiler : $clangCl"
     Write-Host "[UnitTests] nlohmann : $nlohmannInc"
     Write-Host "[UnitTests] sqlite3  : $($sqlitePkg.Lib) (v$($sqlitePkg.Version))"
-    Write-Host "[UnitTests] Building : $testExe"
+    Write-Host "[UnitTests] miniz    : $($minizPkg.Lib) (v$($minizPkg.Version))"
+    Write-Host "[UnitTests] fmt      : $($fmtPkg.Lib) (v$($fmtPkg.Version))"
 
-    $compileOutput = & $clangCl @clangArgs 2>&1
-    $compileExit = $LASTEXITCODE
-    if ($compileOutput) {
-        $compileOutput | ForEach-Object { Write-Host $_ }
+    # Compile only vendored translation units at /W0. Project code remains /W4 /WX.
+    $sgpkObjects = @()
+    foreach ($src in $sgpkSources) {
+        $obj = Join-Path $tempDir "vendor_$($src.BaseName).obj"
+        & $clangCl @commonArgs /W0 /DMINIZ_STATIC_DEFINE /c "/Fo$obj" $src.FullName
+        if ($LASTEXITCODE -ne 0) {
+            throw "SGPK compilation failed for $($src.Name) (exit code $LASTEXITCODE)"
+        }
+        $sgpkObjects += $obj
     }
-    if ($compileExit -ne 0) {
-        Write-Host "[UnitTests] Compilation FAILED (exit code $compileExit)"
-        exit $compileExit
+
+    $clangArgs = $commonArgs + @(
+        '/W4',
+        '/WX',
+        "/I$(Join-Path $repoRoot 'src')",
+        "/I$(Join-Path $repoRoot 'src-common')",
+        '/imsvc', $nlohmannInc,
+        '/imsvc', $sqlitePkg.Include,
+        '/imsvc', $fmtPkg.Include,
+        "/Fo$tempDir\",
+        "/Fe$testExe"
+    ) + $sources + $sgpkObjects + @(
+        '/link', '/WX',
+        $sqlitePkg.Lib, $minizPkg.Lib, $fmtPkg.Lib
+    )
+
+    Write-Host "[UnitTests] Building : $testExe"
+    & $clangCl @clangArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "L0 compilation or link failed (exit code $LASTEXITCODE)"
     }
 
     Write-Host '[UnitTests] Running L0 unit test suite...'
-    & $testExe
-    $exitCode = $LASTEXITCODE
-} finally {
-    if (Test-Path $tempDir) {
-        Remove-Item -Path $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+    Push-Location -LiteralPath $repoRoot
+    try {
+        & $testExe $tempDir
+        $exitCode = $LASTEXITCODE
+    } finally {
+        Pop-Location
     }
+} finally {
+    Remove-Item -LiteralPath $tempDir -Recurse -Force
 }
 
 exit $exitCode

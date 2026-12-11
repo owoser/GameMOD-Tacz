@@ -1,0 +1,16 @@
+item.bedrockops:lobby_hub.name=Match Terminal
+item.bedrockops:gunsmith_kit.name=Gunsmith Toolkit
+item.bedrockops:armory_shop.name=Quartermaster Card
+item.bedrockops:admin_panel.name=Admin Terminal
+item.bedrockops:team_selector.name=Team Badge
+item.bedrockops:loadout_selector.name=Tactical Loadout Board
+item.bedrockops:ready_toggle.name=Ready Switch
+item.bedrockops:host_console.name=Host Console
+item.bedrockops:leave_room.name=Extraction Beacon
+item.bedrockops:wand_bounds.name=Region Selector
+item.bedrockops:marker_gather.name=Rally Point Marker
+item.bedrockops:marker_red.name=Red Team Spawn Marker
+item.bedrockops:marker_blue.name=Blue Team Spawn Marker
+item.bedrockops:marker_objective.name=Objective Marker
+item.bedrockops:setup_undo.name=Setup Undo Tool
+item.bedrockops:setup_save.name=Template Save Tool

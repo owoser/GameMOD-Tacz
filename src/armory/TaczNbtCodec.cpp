@@ -263,27 +263,6 @@ void clearInstalledAttachments(ItemStack& stack) {
     stack.setUserData(std::move(tag));
 }
 
-ItemStack createAmmoBox(std::string const& ammoId, int totalRounds, int level, TaczConfig const& cfg) {
-    ItemStack         stack;
-    std::string const itemId = cfg.ammoBoxItemId.empty() ? std::string("tacz:ammo_box") : cfg.ammoBoxItemId;
-    stack.reinit(itemId, 1, 0);
-    if (stack.isNull()) {
-        return stack;
-    }
-
-    auto      userData      = cloneOrCreateUserData(stack);
-    int const clampedLevel  = std::clamp(level, 0, 2);
-    int const clampedRounds = std::max(0, totalRounds);
-    if (!ammoId.empty()) {
-        (*userData)["AmmoId"] = StringTag{ammoId};
-    }
-    (*userData)["AmmoCount"] = IntTag{clampedRounds};
-    (*userData)["Level"]     = IntTag{clampedLevel};
-    (*userData)["Creative"]  = ByteTag{0};
-    stack.setUserData(std::move(userData));
-    return stack;
-}
-
 ItemStack createAmmoStack(std::string const& ammoId, int count, TaczConfig const& cfg) {
     ItemStack         stack;
     std::string const itemId       = cfg.ammoItemId.empty() ? std::string("tacz:ammo") : cfg.ammoItemId;
@@ -343,32 +322,16 @@ std::optional<std::string> readCustomTag(ItemStackBase const& stack, std::string
     return static_cast<std::string const&>((*stack.mUserData)[tagKey].get<StringTag>());
 }
 
-void markSandboxItem(ItemStack& stack) {
-    if (stack.isNull()) {
-        return;
-    }
-    auto userData                = cloneOrCreateUserData(stack);
-    (*userData)[kSandboxMarkerKey] = ByteTag{1};
-    stack.setUserData(std::move(userData));
+bool isInspectTemporary(ItemStackBase const& stack) {
+    return stack.mUserData && stack.mUserData->contains(kInspectTempKey, Tag::Byte);
 }
 
-void clearSandboxMarker(ItemStack& stack) {
-    if (stack.isNull() || !stack.mUserData || !stack.mUserData->contains(kSandboxMarkerKey)) {
-        return;
-    }
-    auto userData = stack.mUserData->clone();
-    userData->erase(kSandboxMarkerKey);
-    stack.setUserData(std::move(userData));
-}
-
-bool isSandboxItem(ItemStackBase const& stack) {
-    if (stack.isNull() || !stack.mUserData) {
-        return false;
-    }
-    if (stack.mUserData->contains(kSandboxMarkerKey, Tag::Byte)) {
-        return (*stack.mUserData)[kSandboxMarkerKey].get<ByteTag>().data != 0;
-    }
-    return stack.mUserData->contains(kSandboxMarkerKey);
+bool isRetiredRefitItem(ItemStackBase const& stack) {
+    if (isInspectTemporary(stack)) return true;
+    if (stack.isNull() || !stack.mUserData) return false;
+    auto const& tag = *stack.mUserData;
+    return tag.contains("gamemod_tacz_sandbox") || tag.contains("gamemod_tacz_refit_session")
+        || tag.contains("gamemod_tacz_sandbox_session") || tag.contains("gamemod_tacz_sandbox_item");
 }
 
 ItemStack createTeamHelmet(TeamId team) {

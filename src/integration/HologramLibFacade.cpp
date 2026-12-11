@@ -1,6 +1,10 @@
 #include "integration/HologramLibFacade.h"
 
 #include "hologramlib/AbiCompat.h"
+#include "ll/api/service/Bedrock.h"
+#include "mc/legacy/ActorUniqueID.h"
+#include "mc/world/actor/player/Player.h"
+#include "mc/world/level/Level.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -43,16 +47,6 @@ std::string formatHexVersion(std::uint32_t version) {
     return std::string(buf);
 }
 
-float normalizeHealthPercent(float healthPercent) noexcept {
-    if (!(healthPercent >= 0.0f)) {
-        return 0.0f;
-    }
-    if (healthPercent > 1.0f) {
-        return 1.0f;
-    }
-    return healthPercent;
-}
-
 template <typename Fn>
 auto safeGetDomain(hologramlib::IHologramLib* lib, Fn&& getter) noexcept -> decltype(&getter(*lib)) {
     if (lib == nullptr) {
@@ -62,6 +56,23 @@ auto safeGetDomain(hologramlib::IHologramLib* lib, Fn&& getter) noexcept -> decl
         return &getter(*lib);
     } catch (...) {
         return nullptr;
+    }
+}
+
+hologramlib::IViewOverride* getViewOverride(hologramlib::IHologramLib* lib) noexcept {
+    // AbiCompat lists the introduction version but has no viewOverrides accessor.
+    // The facade already requires kAbiCurrent, including the restored ABI slots.
+    if (!lib || !hologramlib::abi::atLeast(*lib, hologramlib::abi::kAbiViewOverride)) return nullptr;
+    return safeGetDomain(lib, [](hologramlib::IHologramLib& l) -> auto& { return l.viewOverrides(); });
+}
+
+bool clearTrackedEntity(hologramlib::IViewOverride& api, std::string const& viewer, std::int64_t targetId) noexcept {
+    try {
+        // The provider can already have removed the key on viewer disconnect.
+        (void)api.clearEntity(viewer, targetId);
+        return true;
+    } catch (...) {
+        return false;
     }
 }
 
@@ -177,14 +188,10 @@ bool HologramLibFacade::initialize(std::uint32_t minApiVersion, std::string& out
 void HologramLibFacade::shutdown() {
     hologramlib::IHologramLib* lib = nullptr;
 
-    std::vector<std::uint64_t> clickListeners;
-    std::vector<std::int64_t>  menus;
-    std::vector<std::string>   sidebars;
-    std::vector<std::int64_t>  bossBarIds;
     std::vector<std::int64_t>  shapesToDestroy;
     std::vector<std::int64_t>  hologramsToDestroy;
     std::vector<std::string>   hiddenPlayers;
-    std::vector<std::string>   hudPlayers;
+    ViewOverrides             viewOverrides;
 
     {
         std::lock_guard lock(mMutex);
@@ -195,31 +202,6 @@ void HologramLibFacade::shutdown() {
         mAbiStamp.store(0, std::memory_order_release);
         mStatusSummary = "HologramLib shut down";
 
-        clickListeners.assign(mTrackedClickListeners.begin(), mTrackedClickListeners.end());
-        mTrackedClickListeners.clear();
-
-        menus.reserve(mTrackedMenus.size());
-        for (auto const& [menuId, playerName] : mTrackedMenus) {
-            (void)playerName;
-            menus.push_back(menuId);
-        }
-        mTrackedMenus.clear();
-
-        sidebars.assign(mTrackedSidebars.begin(), mTrackedSidebars.end());
-        mTrackedSidebars.clear();
-
-        bossBarIds.reserve(mManagedBossBars.size() + mTrackedExtraBossBars.size());
-        for (auto const& [playerName, barId] : mManagedBossBars) {
-            (void)playerName;
-            bossBarIds.push_back(barId);
-        }
-        mManagedBossBars.clear();
-        for (auto const& [barId, playerName] : mTrackedExtraBossBars) {
-            (void)playerName;
-            bossBarIds.push_back(barId);
-        }
-        mTrackedExtraBossBars.clear();
-
         shapesToDestroy.assign(mTrackedShapes.begin(), mTrackedShapes.end());
         mTrackedShapes.clear();
 
@@ -228,52 +210,14 @@ void HologramLibFacade::shutdown() {
 
         hiddenPlayers.assign(mHiddenPlayers.begin(), mHiddenPlayers.end());
         mHiddenPlayers.clear();
+        viewOverrides.swap(mTrackedViewOverrides);
 
-        hudPlayers.assign(mTrackedHudPlayers.begin(), mTrackedHudPlayers.end());
-        mTrackedHudPlayers.clear();
     }
 
     if (lib == nullptr) {
         return;
     }
 
-    // 1. Remove tracked click listeners before closing menus to avoid teardown callbacks.
-    if (auto* menuApi = safeGetDomain(lib, [](hologramlib::IHologramLib& l) -> auto& { return l.containerMenus(); })) {
-        for (std::uint64_t const token : clickListeners) {
-            try {
-                (void)menuApi->removeClickListener(token);
-            } catch (...) {
-            }
-        }
-        for (std::int64_t const menuId : menus) {
-            try {
-                (void)menuApi->close(menuId);
-            } catch (...) {
-            }
-        }
-    }
-
-    // 2. Remove tracked sidebars.
-    if (auto* sidebarApi = hologramlib::abi::sidebar(*lib)) {
-        for (std::string const& playerName : sidebars) {
-            try {
-                (void)sidebarApi->remove(playerName);
-            } catch (...) {
-            }
-        }
-    }
-
-    // 3. Remove tracked bossbars individually so AnchorPool slots are properly released.
-    if (auto* bossBarApi = hologramlib::abi::bossBars(*lib)) {
-        for (std::int64_t const barId : bossBarIds) {
-            try {
-                (void)bossBarApi->remove(barId);
-            } catch (...) {
-            }
-        }
-    }
-
-    // 4. Destroy tracked debug shapes.
     if (auto* shapeApi = safeGetDomain(lib, [](hologramlib::IHologramLib& l) -> auto& { return l.shapes(); })) {
         for (std::int64_t const shapeId : shapesToDestroy) {
             try {
@@ -303,15 +247,15 @@ void HologramLibFacade::shutdown() {
         }
     }
 
-    // 7. Reset HUD for players whose HUD was modified.
-    if (auto* hudApi = hologramlib::abi::hud(*lib)) {
-        for (std::string const& playerName : hudPlayers) {
-            try {
-                (void)hudApi->resetAll(playerName);
-            } catch (...) {
+    // Clear only the entity/viewer keys registered by this plugin, including disconnected targets.
+    if (auto* viewApi = getViewOverride(lib)) {
+        for (auto const& [targetName, viewers] : viewOverrides) {
+            for (auto const& [viewerName, targetId] : viewers) {
+                (void)clearTrackedEntity(*viewApi, viewerName, targetId);
             }
         }
     }
+
 }
 
 bool HologramLibFacade::isAvailable() const noexcept {
@@ -334,27 +278,8 @@ hologramlib::IHologramLib* HologramLibFacade::activeLib() const noexcept {
     return mLib.load(std::memory_order_acquire);
 }
 
-hologramlib::IContainerMenu* HologramLibFacade::containerMenus() const noexcept {
-    return safeGetDomain(activeLib(), [](hologramlib::IHologramLib& l) -> auto& { return l.containerMenus(); });
-}
-
 hologramlib::IPlayerSensing* HologramLibFacade::playerSensing() const noexcept {
     return safeGetDomain(activeLib(), [](hologramlib::IHologramLib& l) -> auto& { return l.playerSensing(); });
-}
-
-hologramlib::ISidebar* HologramLibFacade::sidebar() const noexcept {
-    auto* lib = activeLib();
-    return lib != nullptr ? hologramlib::abi::sidebar(*lib) : nullptr;
-}
-
-hologramlib::IBossBar* HologramLibFacade::bossBars() const noexcept {
-    auto* lib = activeLib();
-    return lib != nullptr ? hologramlib::abi::bossBars(*lib) : nullptr;
-}
-
-hologramlib::IHud* HologramLibFacade::hud() const noexcept {
-    auto* lib = activeLib();
-    return lib != nullptr ? hologramlib::abi::hud(*lib) : nullptr;
 }
 
 hologramlib::IHologramText* HologramLibFacade::holograms() const noexcept {
@@ -370,13 +295,13 @@ hologramlib::IShapeDrawerExt* HologramLibFacade::shapeExt() const noexcept {
     return lib != nullptr ? hologramlib::abi::shapeExt(*lib) : nullptr;
 }
 
-hologramlib::IFormControl* HologramLibFacade::formControl() const noexcept {
-    return safeGetDomain(activeLib(), [](hologramlib::IHologramLib& l) -> auto& { return l.formControl(); });
-}
-
 hologramlib::IPlayerVisibility* HologramLibFacade::playerVisibility() const noexcept {
     auto* lib = activeLib();
     return lib != nullptr ? hologramlib::abi::playerVisibility(*lib) : nullptr;
+}
+
+hologramlib::IViewOverride* HologramLibFacade::viewOverride() const noexcept {
+    return getViewOverride(activeLib());
 }
 
 hologramlib::IActorEffect* HologramLibFacade::actorEffects() const noexcept {
@@ -392,176 +317,6 @@ hologramlib::IPlayerRespawn* HologramLibFacade::playerRespawn() const noexcept {
 hologramlib::IActorEffectFilter* HologramLibFacade::actorEffectFilter() const noexcept {
     auto* lib = activeLib();
     return lib != nullptr ? hologramlib::abi::actorEffectFilter(*lib) : nullptr;
-}
-
-bool HologramLibFacade::closeForm(std::string const& playerName) {
-    if (playerName.empty()) {
-        return false;
-    }
-    auto* fc = formControl();
-    if (fc == nullptr) {
-        return false;
-    }
-    try {
-        return fc->closeForm(playerName);
-    } catch (...) {
-        return false;
-    }
-}
-
-bool HologramLibFacade::setSidebar(
-    std::string const&              playerName,
-    std::string const&              title,
-    std::vector<std::string> const& lines
-) {
-    if (playerName.empty()) {
-        return false;
-    }
-    auto* sb = sidebar();
-    if (sb == nullptr) {
-        return false;
-    }
-    try {
-        bool const ok = sb->set(playerName, title, lines);
-        if (ok) {
-            std::lock_guard lock(mMutex);
-            mTrackedSidebars.insert(playerName);
-        }
-        return ok;
-    } catch (...) {
-        return false;
-    }
-}
-
-bool HologramLibFacade::removeSidebar(std::string const& playerName) {
-    if (playerName.empty()) {
-        return false;
-    }
-    {
-        std::lock_guard lock(mMutex);
-        mTrackedSidebars.erase(playerName);
-    }
-    auto* sb = sidebar();
-    if (sb == nullptr) {
-        return false;
-    }
-    try {
-        return sb->remove(playerName);
-    } catch (...) {
-        return false;
-    }
-}
-
-std::int64_t HologramLibFacade::upsertBossBar(
-    std::string const&          playerName,
-    std::string const&          title,
-    float                       healthPercent,
-    hologramlib::BossBarColor   color,
-    hologramlib::BossBarOverlay overlay
-) {
-    if (playerName.empty()) {
-        return -1;
-    }
-    auto* bars = bossBars();
-    if (bars == nullptr) {
-        return -1;
-    }
-
-    float const clampedHealth = normalizeHealthPercent(healthPercent);
-
-    bool         hasExisting = false;
-    std::int64_t existingId  = -1;
-    {
-        std::lock_guard lock(mMutex);
-        if (auto const it = mManagedBossBars.find(playerName); it != mManagedBossBars.end()) {
-            hasExisting = true;
-            existingId  = it->second;
-        }
-    }
-
-    try {
-        if (hasExisting) {
-            bool const okTitle  = bars->setTitle(existingId, title);
-            bool const okHealth = bars->setHealth(existingId, clampedHealth);
-            bool const okStyle  = bars->setStyle(existingId, color, overlay);
-            if (okTitle && okHealth && okStyle) {
-                return existingId;
-            }
-            // Stale or evicted bar ID: clean up before recreating.
-            (void)bars->remove(existingId);
-            {
-                std::lock_guard lock(mMutex);
-                if (auto const it = mManagedBossBars.find(playerName);
-                    it != mManagedBossBars.end() && it->second == existingId) {
-                    mManagedBossBars.erase(it);
-                }
-            }
-        }
-
-        std::int64_t const newId = bars->add(playerName, title, clampedHealth, color, overlay);
-        if (newId < 0) {
-            return -1;
-        }
-
-        std::int64_t supersededId = -1;
-        {
-            std::lock_guard lock(mMutex);
-            auto [it, inserted] = mManagedBossBars.emplace(playerName, newId);
-            if (!inserted && it->second != newId) {
-                supersededId = it->second;
-                it->second   = newId;
-            }
-        }
-        if (supersededId >= 0) {
-            (void)bars->remove(supersededId);
-        }
-        return newId;
-    } catch (...) {
-        return -1;
-    }
-}
-
-void HologramLibFacade::removePlayerBossBars(std::string const& playerName) {
-    if (playerName.empty()) {
-        return;
-    }
-
-    std::vector<std::int64_t> idsToRemove;
-    {
-        std::lock_guard lock(mMutex);
-        if (auto const it = mManagedBossBars.find(playerName); it != mManagedBossBars.end()) {
-            idsToRemove.push_back(it->second);
-            mManagedBossBars.erase(it);
-        }
-        for (auto it = mTrackedExtraBossBars.begin(); it != mTrackedExtraBossBars.end();) {
-            if (it->second == playerName) {
-                idsToRemove.push_back(it->first);
-                it = mTrackedExtraBossBars.erase(it);
-            } else {
-                ++it;
-            }
-        }
-    }
-
-    auto* bars = bossBars();
-    if (bars == nullptr) {
-        return;
-    }
-
-    // Remove tracked IDs individually first so HologramLib releases AnchorPool slots cleanly.
-    for (std::int64_t const barId : idsToRemove) {
-        try {
-            (void)bars->remove(barId);
-        } catch (...) {
-        }
-    }
-
-    try {
-        if (bars->count(playerName) > 0) {
-            bars->removeAll(playerName);
-        }
-    } catch (...) {
-    }
 }
 
 bool HologramLibFacade::setPlayerHidden(std::string const& playerName, bool hidden) {
@@ -604,6 +359,82 @@ bool HologramLibFacade::restorePlayerVisibility(std::string const& playerName) {
         return vis->restore(playerName);
     } catch (...) {
         return false;
+    }
+}
+
+bool HologramLibFacade::hidePlayerFromViewer(std::string const& targetName, std::string const& viewerName) {
+    if (targetName.empty() || viewerName.empty() || targetName == viewerName) return false;
+    try {
+        auto const level = ll::service::getLevel();
+        if (!level) return false;
+        auto const* target = level->getPlayer(targetName);
+        if (!target || target->getRealName() != targetName) return false;
+        auto const id = target->getOrCreateUniqueID();
+        if (id == ActorUniqueID::INVALID_ID()) return false;
+
+        std::lock_guard lock(mMutex);
+        auto* api = viewOverride();
+        if (!api) return false;
+        auto& viewers = mTrackedViewOverrides[targetName];
+        auto [it, inserted] = viewers.try_emplace(viewerName, id.rawID);
+        bool const replacing = !inserted && it->second != id.rawID;
+        if (replacing) {
+            if (!clearTrackedEntity(*api, viewerName, it->second)) return false;
+            it->second = id.rawID;
+        }
+        // Reassert even for a tracked key; a reconnect can drop provider state.
+        // Keep the key if the provider throws after registering it so cleanup can retry.
+        // Include the unchanged native identifier: v26.60.8 only sends an immediate
+        // RemoveActor for hidden overrides that also touch the entity shape.
+        if (api->overrideEntity(viewerName, id.rawID, hologramlib::EntityView{
+                .identifier = target->getTypeName(), .hidden = true
+            })) return true;
+        // A normal refusal did not register this key. Don't clear a key we did not own.
+        if (inserted || replacing) {
+            viewers.erase(it);
+            if (viewers.empty()) mTrackedViewOverrides.erase(targetName);
+        }
+    } catch (...) {
+    }
+    return false;
+}
+
+bool HologramLibFacade::showPlayerToViewer(std::string const& targetName, std::string const& viewerName) {
+    if (targetName.empty() || viewerName.empty()) return false;
+    std::lock_guard lock(mMutex);
+    auto const target = mTrackedViewOverrides.find(targetName);
+    if (target == mTrackedViewOverrides.end()) return true;
+    auto const viewer = target->second.find(viewerName);
+    if (viewer == target->second.end()) return true;
+    auto* api = viewOverride();
+    if (!api || !clearTrackedEntity(*api, viewerName, viewer->second)) return false;
+    target->second.erase(viewer);
+    if (target->second.empty()) mTrackedViewOverrides.erase(target);
+    return true;
+}
+
+bool HologramLibFacade::hidePlayerFromList(std::string const& targetName, std::vector<std::string> const& viewers) {
+    if (targetName.empty()) return false;
+    bool allHidden = true;
+    for (auto const& viewer : viewers) {
+        if (!hidePlayerFromViewer(targetName, viewer)) allHidden = false;
+    }
+    return allHidden;
+}
+
+void HologramLibFacade::clearViewOverridesForPlayer(std::string const& playerName) {
+    if (playerName.empty()) return;
+    std::lock_guard lock(mMutex);
+    auto* api = viewOverride();
+    if (!api) return;
+    for (auto target = mTrackedViewOverrides.begin(); target != mTrackedViewOverrides.end();) {
+        auto& viewers = target->second;
+        std::erase_if(viewers, [&](auto const& viewer) {
+            return (target->first == playerName || viewer.first == playerName)
+                && clearTrackedEntity(*api, viewer.first, viewer.second);
+        });
+        if (viewers.empty()) target = mTrackedViewOverrides.erase(target);
+        else ++target;
     }
 }
 
@@ -651,136 +482,8 @@ void HologramLibFacade::cleanupPlayer(std::string const& playerName) {
         return;
     }
 
-    closeTrackedMenusForPlayer(playerName);
-    (void)removeSidebar(playerName);
-    removePlayerBossBars(playerName);
     (void)restorePlayerVisibility(playerName);
-    (void)closeForm(playerName);
-
-    {
-        std::lock_guard lock(mMutex);
-        mTrackedHudPlayers.erase(playerName);
-    }
-    if (auto* hudApi = hud()) {
-        try {
-            (void)hudApi->resetAll(playerName);
-        } catch (...) {
-        }
-    }
-}
-
-void HologramLibFacade::trackMenu(std::int64_t menuId, std::string const& playerName) {
-    if (menuId < 0) {
-        return;
-    }
-    std::lock_guard lock(mMutex);
-    mTrackedMenus[menuId] = playerName;
-}
-
-void HologramLibFacade::untrackMenu(std::int64_t menuId) {
-    std::lock_guard lock(mMutex);
-    mTrackedMenus.erase(menuId);
-}
-
-bool HologramLibFacade::closeTrackedMenu(std::int64_t menuId) {
-    untrackMenu(menuId);
-    if (menuId < 0) {
-        return false;
-    }
-    auto* menuApi = containerMenus();
-    if (menuApi == nullptr) {
-        return false;
-    }
-    try {
-        return menuApi->close(menuId);
-    } catch (...) {
-        return false;
-    }
-}
-
-void HologramLibFacade::closeTrackedMenusForPlayer(std::string const& playerName) {
-    if (playerName.empty()) {
-        return;
-    }
-
-    std::vector<std::int64_t> menuIds;
-    {
-        std::lock_guard lock(mMutex);
-        for (auto it = mTrackedMenus.begin(); it != mTrackedMenus.end();) {
-            if (it->second == playerName) {
-                menuIds.push_back(it->first);
-                it = mTrackedMenus.erase(it);
-            } else {
-                ++it;
-            }
-        }
-    }
-
-    auto* menuApi = containerMenus();
-    if (menuApi == nullptr) {
-        return;
-    }
-    for (std::int64_t const menuId : menuIds) {
-        try {
-            (void)menuApi->close(menuId);
-        } catch (...) {
-        }
-    }
-}
-
-void HologramLibFacade::trackClickListener(std::uint64_t token) {
-    if (token == 0) {
-        return;
-    }
-    std::lock_guard lock(mMutex);
-    mTrackedClickListeners.insert(token);
-}
-
-void HologramLibFacade::untrackClickListener(std::uint64_t token) {
-    std::lock_guard lock(mMutex);
-    mTrackedClickListeners.erase(token);
-}
-
-bool HologramLibFacade::removeTrackedClickListener(std::uint64_t token) {
-    untrackClickListener(token);
-    if (token == 0) {
-        return false;
-    }
-    auto* menuApi = containerMenus();
-    if (menuApi == nullptr) {
-        return false;
-    }
-    try {
-        return menuApi->removeClickListener(token);
-    } catch (...) {
-        return false;
-    }
-}
-
-void HologramLibFacade::trackSidebar(std::string const& playerName) {
-    if (playerName.empty()) {
-        return;
-    }
-    std::lock_guard lock(mMutex);
-    mTrackedSidebars.insert(playerName);
-}
-
-void HologramLibFacade::untrackSidebar(std::string const& playerName) {
-    std::lock_guard lock(mMutex);
-    mTrackedSidebars.erase(playerName);
-}
-
-void HologramLibFacade::trackBossBar(std::int64_t bossBarId, std::string const& playerName) {
-    if (bossBarId < 0) {
-        return;
-    }
-    std::lock_guard lock(mMutex);
-    mTrackedExtraBossBars[bossBarId] = playerName;
-}
-
-void HologramLibFacade::untrackBossBar(std::int64_t bossBarId) {
-    std::lock_guard lock(mMutex);
-    mTrackedExtraBossBars.erase(bossBarId);
+    clearViewOverridesForPlayer(playerName);
 }
 
 void HologramLibFacade::trackShape(std::int64_t shapeId) {
@@ -839,19 +542,6 @@ bool HologramLibFacade::destroyTrackedHologram(std::int64_t hologramId) {
     } catch (...) {
         return false;
     }
-}
-
-void HologramLibFacade::trackHudPlayer(std::string const& playerName) {
-    if (playerName.empty()) {
-        return;
-    }
-    std::lock_guard lock(mMutex);
-    mTrackedHudPlayers.insert(playerName);
-}
-
-void HologramLibFacade::untrackHudPlayer(std::string const& playerName) {
-    std::lock_guard lock(mMutex);
-    mTrackedHudPlayers.erase(playerName);
 }
 
 } // namespace gamemod_tacz

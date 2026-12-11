@@ -1,0 +1,39 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "Bedrock Ops Items (Behavior)",
+    "description": "Registers the Bedrock Ops utility items.",
+    "uuid": "4e81bca9-b419-5af3-b828-ede10e5e41c9",
+    "version": [
+      1,
+      0,
+      0
+    ],
+    "min_engine_version": [
+      1,
+      21,
+      80
+    ]
+  },
+  "modules": [
+    {
+      "type": "data",
+      "uuid": "221c9157-b44f-575e-a951-d5b5bd2ff9d3",
+      "version": [
+        1,
+        0,
+        0
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "uuid": "be0a2d2a-585f-502e-8753-012b8430f404",
+      "version": [
+        1,
+        0,
+        0
+      ]
+    }
+  ]
+}

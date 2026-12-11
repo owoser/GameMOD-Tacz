@@ -1,0 +1,20 @@
+{
+  "name": "${modName}",
+  "entry": "${modFile}",
+  "version": "${modVersion}",
+  "author": "owoser",
+  "type": "native",
+  "platform": "client",
+  "description": "《基岩行动》（Bedrock Ops）配套客户端原生 UI、枪匠台与局内 HUD 模组",
+  "dependencies": [
+    {
+      "name": "tacz",
+      "version": ">=1.2.0-beta.2"
+    }
+  ],
+  "extraInfo": {
+    "buildLeviLaminaVersion": "${modBuildLoaderVersion}",
+    "minimumLeviLaminaVersion": "26.60.14",
+    "versionEnforcement": "Runtime load guard; loader is not a regular mod dependency"
+  }
+}

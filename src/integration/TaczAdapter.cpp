@@ -4,10 +4,8 @@
 #include "armory/TaczNbtCodec.h"
 #include "armory/TaczPackCatalog.h"
 #include "core/Config.h"
-#include "core/Types.h"
+#include "integration/TaczGateway.h"
 
-#include "ll/api/mod/Mod.h"
-#include "ll/api/mod/ModManagerRegistry.h"
 #include "mc/world/Container.h"
 #include "mc/world/actor/player/Player.h"
 #include "mc/world/level/BlockPos.h"
@@ -21,7 +19,7 @@
 #include "mc/world/level/dimension/DimensionType.h"
 
 #include <algorithm>
-#include <string_view>
+#include <utility>
 
 namespace gamemod_tacz::TaczAdapter {
 
@@ -40,20 +38,7 @@ void appendContainerItems(Container const& container, std::vector<ItemStack>& ou
 
 } // namespace
 
-bool isTaczLoaded() {
-    auto& reg = ll::mod::ModManagerRegistry::getInstance();
-    if (reg.hasMod("tacz") || reg.hasMod("TaCZ") || reg.hasMod("TACZ") || reg.hasMod("tacz-bedrock")
-        || reg.hasMod("TACZ-Bedrock")) {
-        return true;
-    }
-    for (auto const& mod : reg.mods()) {
-        auto const lower = detail::toAsciiLower(mod.getName());
-        if (lower == "tacz" || lower == "tacz-bedrock" || lower == "tacz_bedrock" || lower == "taczbedrock") {
-            return true;
-        }
-    }
-    return false;
-}
+bool isTaczLoaded() { return TaczGateway::isTaczLoaded(); }
 
 std::string resolveWeaponDisplayName(Player const& attacker) {
     ItemStack const& held = attacker.getSelectedItem();
@@ -61,20 +46,25 @@ std::string resolveWeaponDisplayName(Player const& attacker) {
         return "空手";
     }
 
-    if (auto meta = TaczNbtCodec::extractGunMeta(held); meta && !meta->gunId.empty()) {
+    auto gunId = TaczGateway::getGunId(held);
+    if (gunId.empty()) {
+        if (auto meta = TaczNbtCodec::extractGunMeta(held)) gunId = std::move(meta->gunId);
+    }
+    if (!gunId.empty()) {
         auto const& armory = ArmoryManager::getInstance();
-        if (auto item = armory.findItemByTaczEntityId(ArmoryCategory::Primary, meta->gunId);
+        if (auto item = armory.findItemByTaczEntityId(ArmoryCategory::Primary, gunId);
             item && !item->displayName.empty()) {
             return item->displayName;
         }
-        if (auto item = armory.findItemByTaczEntityId(ArmoryCategory::Secondary, meta->gunId);
+        if (auto item = armory.findItemByTaczEntityId(ArmoryCategory::Secondary, gunId);
             item && !item->displayName.empty()) {
             return item->displayName;
         }
         if (std::string customName = held.getCustomName(); !customName.empty()) {
             return customName;
         }
-        return meta->gunId;
+        if (auto name = TaczGateway::resolveGunDisplayName(gunId); !name.empty()) return name;
+        return gunId;
     }
 
     if (std::string customName = held.getCustomName(); !customName.empty()) {
@@ -90,7 +80,19 @@ std::string resolveWeaponDisplayName(Player const& attacker) {
 }
 
 AmmoReward resolveMagazineReward(Player const& shooter) {
-    auto const meta = TaczNbtCodec::extractGunMeta(shooter.getSelectedItem());
+    ItemStack const& held = shooter.getSelectedItem();
+    auto const gunId = TaczGateway::getGunId(held);
+    if (!gunId.empty()) {
+        auto ammoId = TaczGateway::resolveGunAmmoId(gunId);
+        if (!ammoId.empty()) {
+            int const rounds = TaczGateway::queryEffectiveMaxAmmo(held);
+            int const limit = std::min(64, TaczGateway::resolveAmmoMaxStackSize(ammoId));
+            if (rounds > 0 && limit > 0) return {std::move(ammoId), rounds, limit};
+        }
+    }
+
+    // Keep the verified legacy pack path for lookups unavailable through the SDK.
+    auto const meta = TaczNbtCodec::extractGunMeta(held);
     if (!meta) return {};
     std::string error;
     auto const catalog = TaczPackCatalog::runtime(error);

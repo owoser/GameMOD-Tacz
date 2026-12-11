@@ -63,8 +63,6 @@ void from_json(nlohmann::json const& j, UiConfig& cfg) {
 void to_json(nlohmann::json& j, LoadoutConfig const& cfg) {
     j = nlohmann::json{
         {"maxCustomSlotsPerPlayer",   cfg.maxCustomSlotsPerPlayer  },
-        {"allowGunsmithSandbox",      cfg.allowGunsmithSandbox     },
-        {"sandboxTimeoutSec",         cfg.sandboxTimeoutSec        },
         {"strictAttachmentWhitelist", cfg.strictAttachmentWhitelist},
         {"autoProvideAmmo",           cfg.autoProvideAmmo          },
     };
@@ -76,8 +74,6 @@ void from_json(nlohmann::json const& j, LoadoutConfig& cfg) {
         return;
     }
     detail::jsonReadValue(j, "maxCustomSlotsPerPlayer", cfg.maxCustomSlotsPerPlayer);
-    detail::jsonReadValue(j, "allowGunsmithSandbox", cfg.allowGunsmithSandbox);
-    detail::jsonReadValue(j, "sandboxTimeoutSec", cfg.sandboxTimeoutSec);
     detail::jsonReadValue(j, "strictAttachmentWhitelist", cfg.strictAttachmentWhitelist);
     detail::jsonReadValue(j, "autoProvideAmmo", cfg.autoProvideAmmo);
     cfg.maxCustomSlotsPerPlayer = std::clamp(cfg.maxCustomSlotsPerPlayer, 1, 5);
@@ -156,9 +152,6 @@ void to_json(nlohmann::json& j, HologramLibConfig const& cfg) {
     j = nlohmann::json{
         {"minApiVersion",          cfg.minApiVersion         },
         {"enableSetupVisuals",     cfg.enableSetupVisuals    },
-        {"enableSidebar",          cfg.enableSidebar         },
-        {"enableBossBar",          cfg.enableBossBar         },
-        {"enableContainerPreview", cfg.enableContainerPreview},
     };
 }
 
@@ -176,9 +169,6 @@ void from_json(nlohmann::json const& j, HologramLibConfig& cfg) {
         }
     }
     detail::jsonReadValue(j, "enableSetupVisuals", cfg.enableSetupVisuals);
-    detail::jsonReadValue(j, "enableSidebar", cfg.enableSidebar);
-    detail::jsonReadValue(j, "enableBossBar", cfg.enableBossBar);
-    detail::jsonReadValue(j, "enableContainerPreview", cfg.enableContainerPreview);
 }
 
 void to_json(nlohmann::json& j, DebugConfig const& cfg) {
@@ -204,6 +194,14 @@ void to_json(nlohmann::json& j, PluginConfig const& cfg) {
         {"language",      cfg.language     },
         {"globalLobby",   cfg.globalLobby  },
         {"ui",            cfg.ui           },
+        {"lobbyBounds", cfg.lobbyBounds},
+        {"lobbyProtectRadius", cfg.lobbyProtectRadius},
+        {"arenaPool", {{"dimensionId", cfg.arenaPool.dimensionId}, {"originOffsetX", cfg.arenaPool.originOffsetX},
+                       {"originOffsetZ", cfg.arenaPool.originOffsetZ}, {"slotSpacing", cfg.arenaPool.slotSpacing},
+                       {"baseY", cfg.arenaPool.baseY}, {"maxSlots", cfg.arenaPool.maxSlots},
+                       {"lobbyMinDistance", cfg.arenaPool.lobbyMinDistance}, {"maxTemplateSpan", cfg.arenaPool.maxTemplateSpan},
+                       {"cachedReuseTtlSec", cfg.arenaPool.cachedReuseTtl.count()},
+                       {"cleanupPolicy", cfg.arenaPool.cleanupPolicy == CleanupPolicy::Immediate ? "immediate" : "cached_reuse"}}},
         {"loadout",       cfg.loadout      },
         {"defaults",      cfg.defaults     },
         {"tacz",          cfg.tacz         },
@@ -222,6 +220,26 @@ void from_json(nlohmann::json const& j, PluginConfig& cfg) {
     detail::jsonReadValue(j, "language", cfg.language);
     detail::jsonReadValue(j, "globalLobby", cfg.globalLobby);
     detail::jsonReadValue(j, "ui", cfg.ui);
+    detail::jsonReadValue(j, "lobbyBounds", cfg.lobbyBounds);
+    detail::jsonReadValue(j, "lobbyProtectRadius", cfg.lobbyProtectRadius);
+    cfg.lobbyProtectRadius = std::clamp(cfg.lobbyProtectRadius, 1.0f, 512.0f);
+    if (auto const it = j.find("arenaPool"); it != j.end() && it->is_object()) {
+        auto& pool = cfg.arenaPool;
+        detail::jsonReadValue(*it, "dimensionId", pool.dimensionId);
+        detail::jsonReadValue(*it, "originOffsetX", pool.originOffsetX);
+        detail::jsonReadValue(*it, "originOffsetZ", pool.originOffsetZ);
+        detail::jsonReadValue(*it, "slotSpacing", pool.slotSpacing);
+        detail::jsonReadValue(*it, "baseY", pool.baseY);
+        detail::jsonReadValue(*it, "maxSlots", pool.maxSlots);
+        detail::jsonReadValue(*it, "lobbyMinDistance", pool.lobbyMinDistance);
+        detail::jsonReadValue(*it, "maxTemplateSpan", pool.maxTemplateSpan);
+        int ttl = 240;
+        detail::jsonReadValue(*it, "cachedReuseTtlSec", ttl);
+        pool.cachedReuseTtl = std::chrono::seconds(std::clamp(ttl, 0, 3600));
+        std::string policy;
+        detail::jsonReadValue(*it, "cleanupPolicy", policy);
+        pool.cleanupPolicy = policy == "immediate" ? CleanupPolicy::Immediate : CleanupPolicy::CachedReuse;
+    }
     detail::jsonReadValue(j, "loadout", cfg.loadout);
     detail::jsonReadValue(j, "defaults", cfg.defaults);
     detail::jsonReadValue(j, "tacz", cfg.tacz);

@@ -59,7 +59,7 @@ export function loadBedboo() {
 }
 
 export class BotHandle {
-  constructor(username, bot) {
+  constructor(username, bot, packetSupport) {
     this.username = username;
     this.bot = bot;
     this.messages = [];
@@ -68,6 +68,7 @@ export class BotHandle {
     this.forms = [];
     this.containers = [];
     this.llPackets = [];
+    this.llPacketOffset = 0; // Next absolute packet index, including entries evicted from the bounded history.
     this.kickedReason = null;
     this.errors = [];
     this.ended = false;
@@ -77,9 +78,11 @@ export class BotHandle {
     // Attach LeviLamina custom packet (ID 201) support before login handshake completes
     if (bot._client) {
       attachLeviLaminaPacketSupport(bot._client, {
+        ...packetSupport,
         onPacket: (pkt) => {
+          pkt.offset = this.llPacketOffset++;
           this.llPackets.push(pkt);
-          if (this.llPackets.length > 500) this.llPackets.shift();
+          if (this.llPackets.length > 2000) this.llPackets.shift();
           this.#notify('llPacket', pkt);
         },
       });
@@ -156,11 +159,14 @@ export class BotHandle {
     for (let i = this.#waiters.length - 1; i >= 0; i--) {
       const w = this.#waiters[i];
       if (w.kind !== kind) continue;
-      if (w.predicate(payload)) {
-        clearTimeout(w.timer);
-        this.#waiters.splice(i, 1);
+      try {
+        if (!w.predicate(payload)) continue;
         w.resolve(payload);
+      } catch (error) {
+        w.reject(error);
       }
+      clearTimeout(w.timer);
+      this.#waiters.splice(i, 1);
     }
   }
 
@@ -173,6 +179,7 @@ export class BotHandle {
         kind,
         predicate,
         resolve,
+        reject,
         timer: setTimeout(() => {
           const idx = this.#waiters.indexOf(waiter);
           if (idx >= 0) this.#waiters.splice(idx, 1);
@@ -254,6 +261,10 @@ export class BotHandle {
     });
   }
 
+  waitForLlPacket(predicate, { timeoutMs = 12000, label = 'LeviLamina custom packet' } = {}) {
+    return this.#waitFor('llPacket', predicate, { timeoutMs, label, existing: this.llPackets });
+  }
+
   waitForForm({ timeoutMs = 10000, since = 0, predicate = () => true } = {}) {
     const existing = this.forms.filter((f) => f.at >= since);
     return this.#waitFor('form', (f) => f.at >= since && predicate(f), {
@@ -272,7 +283,7 @@ export class BotHandle {
       has_response_data: hasData,
       data: hasData ? (typeof data === 'string' ? data : JSON.stringify(data)) : undefined,
       has_cancel_reason: !hasData,
-      cancel_reason: !hasData ? 'user_closed' : undefined,
+      cancel_reason: !hasData ? 'closed' : undefined, // Bedrock 1.26.60 wire enum (0).
     });
   }
 
@@ -332,8 +343,7 @@ export class BotSwarm {
 
   async spawn(username, overrides = {}) {
     const bedboo = loadBedboo();
-    const spawnTimeoutMs = overrides.spawnTimeoutMs ?? 30000;
-    const { spawnTimeoutMs: _ignored, ...rest } = overrides;
+    const { spawnTimeoutMs = 30000, packets, ...rest } = overrides;
 
     const botOpts = {
       ...this.defaults,
@@ -345,9 +355,9 @@ export class BotSwarm {
     }
 
     const bot = bedboo.createBot(botOpts);
-    const handle = new BotHandle(username, bot);
+    const handle = new BotHandle(username, bot, { packets });
 
-    await new Promise((resolve, reject) => {
+    try { await new Promise((resolve, reject) => {
       let settled = false;
       const done = (fn, val) => {
         if (settled) return;
@@ -377,7 +387,10 @@ export class BotSwarm {
       bot.once('kicked', onKicked);
       bot.once('error', onError);
       bot.once('end', onEnd);
-    });
+    }); } catch (error) {
+      await handle.quit();
+      throw error;
+    }
 
     this.#bots.set(username, handle);
     return handle;

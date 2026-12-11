@@ -99,21 +99,25 @@ void spawnPointMarker(
     }
 }
 
-void spawnBoundsOutline(
-    std::string const& opName, ArenaBounds bounds, std::vector<int64_t>& outShapes
+void spawnCubeOutline(
+    std::string const& opName,
+    int dim,
+    float minX, float minY, float minZ,
+    float maxX, float maxY, float maxZ,
+    float r, float g, float b, float a,
+    std::vector<int64_t>& outShapes
 ) {
     auto& holo = HologramLibFacade::getInstance();
     auto* shapes = holo.shapes();
     if (!shapes) return;
-    bounds.normalize();
-    std::size_t const varyingAxes = (bounds.minX != bounds.maxX ? 1u : 0u) | (bounds.minY != bounds.maxY ? 2u : 0u)
-                                  | (bounds.minZ != bounds.maxZ ? 4u : 0u);
+    std::size_t const varyingAxes = (minX != maxX ? 1u : 0u) | (minY != maxY ? 2u : 0u)
+                                  | (minZ != maxZ ? 4u : 0u);
     std::array<std::array<float, 3>, 8> vertices{};
     for (std::size_t i = 0; i < vertices.size(); ++i) {
         vertices[i] = {
-            i & 1 ? bounds.maxX : bounds.minX,
-            i & 2 ? bounds.maxY : bounds.minY,
-            i & 4 ? bounds.maxZ : bounds.minZ,
+            i & 1 ? maxX : minX,
+            i & 2 ? maxY : minY,
+            i & 4 ? maxZ : minZ,
         };
     }
     for (std::size_t i = 0; i < vertices.size(); ++i) {
@@ -124,13 +128,54 @@ void spawnBoundsOutline(
             auto const& [x2, y2, z2] = vertices[i | axis];
             int64_t const id = shapes->createLine(x1, y1, z1, x2, y2, z2);
             if (id < 0) continue;
-            shapes->setDimension(id, bounds.dimension);
-            shapes->setColor(id, 0.2f, 0.9f, 0.85f, 0.7f);
+            shapes->setDimension(id, dim);
+            shapes->setColor(id, r, g, b, a);
             shapes->drawToPlayer(id, opName);
             holo.trackShape(id);
             outShapes.push_back(id);
         }
     }
+}
+
+void spawnCornerBlockHighlight(
+    std::string const& opName,
+    Location const& corner,
+    std::string const& tag,
+    float r, float g, float b,
+    std::vector<int64_t>& outHolos,
+    std::vector<int64_t>& outShapes
+) {
+    float const bx = std::floor(corner.x);
+    float const by = std::floor(corner.y);
+    float const bz = std::floor(corner.z);
+    spawnCubeOutline(opName, corner.dimension, bx, by, bz, bx + 1.0f, by + 1.0f, bz + 1.0f, r, g, b, 0.95f, outShapes);
+    auto& holo = HologramLibFacade::getInstance();
+    if (auto* texts = holo.holograms()) {
+        int64_t const hid = texts->create(bx + 0.5f, by + 1.4f, bz + 0.5f);
+        if (hid >= 0) {
+            texts->setDimension(hid, corner.dimension);
+            texts->addLine(hid, tag + " (" + std::to_string(static_cast<int>(bx)) + ", "
+                + std::to_string(static_cast<int>(by)) + ", " + std::to_string(static_cast<int>(bz)) + ")");
+            texts->setScale(hid, 1.0f);
+            texts->setDepthTest(hid, false);
+            texts->drawToPlayer(hid, opName);
+            holo.trackHologram(hid);
+            outHolos.push_back(hid);
+        }
+    }
+}
+
+void spawnBoundsOutline(
+    std::string const& opName, ArenaBounds bounds, std::vector<int64_t>& outShapes
+) {
+    bounds.normalize();
+    // Bounds are block-inclusive [min..max]; draw outer edges [min..max+1] so selected blocks are wrapped cleanly.
+    spawnCubeOutline(
+        opName, bounds.dimension,
+        std::floor(bounds.minX), std::floor(bounds.minY), std::floor(bounds.minZ),
+        std::floor(bounds.maxX) + 1.0f, std::floor(bounds.maxY) + 1.0f, std::floor(bounds.maxZ) + 1.0f,
+        0.2f, 0.9f, 0.85f, 0.8f, outShapes
+    );
 }
 
 } // namespace
@@ -152,7 +197,8 @@ void SetupVisualizer::refresh(
     std::string const& opUuid,
     std::string const& opName,
     RoomConfig const& draft,
-    std::optional<Location> const& pendingBoundsCorner
+    std::optional<Location> const& cornerA,
+    std::optional<Location> const& cornerB
 ) {
     clear(opUuid);
 
@@ -189,10 +235,11 @@ void SetupVisualizer::refresh(
         }
     }
 
-    if (pendingBoundsCorner) {
-        spawnPointMarker(
-            opName, *pendingBoundsCorner, "§6[战场边界角点 1]", 1.0f, 0.55f, 0.1f, set.hologramIds, set.shapeIds
-        );
+    if (cornerA) {
+        spawnCornerBlockHighlight(opName, *cornerA, "§6[角点 A]", 1.0f, 0.55f, 0.1f, set.hologramIds, set.shapeIds);
+    }
+    if (cornerB) {
+        spawnCornerBlockHighlight(opName, *cornerB, "§b[角点 B]", 0.2f, 0.85f, 1.0f, set.hologramIds, set.shapeIds);
     }
     if (draft.bounds.enabled) spawnBoundsOutline(opName, draft.bounds, set.shapeIds);
 

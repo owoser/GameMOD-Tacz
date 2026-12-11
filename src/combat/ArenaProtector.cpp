@@ -1,8 +1,10 @@
 #include "combat/ArenaProtector.h"
 
-#include "armory/GunsmithSandbox.h"
+#include "combat/CombatEngine.h"
 #include "core/Config.h"
 #include "core/Logger.h"
+#include "room/RoomManager.h"
+#include "setup/SetupSession.h"
 
 #include "ll/api/event/EventBus.h"
 #include "ll/api/event/ListenerBase.h"
@@ -10,11 +12,10 @@
 #include "ll/api/event/player/PlayerInteractBlockEvent.h"
 #include "ll/api/event/player/PlayerPickUpItemEvent.h"
 #include "ll/api/event/player/PlayerPlaceBlockEvent.h"
-#include "ll/api/event/player/PlayerUseItemEvent.h"
 #include "ll/api/memory/Hook.h"
 #include "ll/api/service/Bedrock.h"
 
-#include "mc/deps/shared_types/legacy/actor/ArmorSlot.h"
+#include "mc/entity/components_json_legacy/ExplodeComponent.h"
 #include "mc/entity/components/PackedItemUseLegacyInventoryTransaction.h"
 #include "mc/network/NetworkIdentifier.h"
 #include "mc/network/ServerNetworkHandler.h"
@@ -25,9 +26,9 @@
 #include "mc/network/packet/PlayerActionPacket.h"
 #include "mc/network/packet/PlayerAuthInputPacket.h"
 #include "mc/server/ServerPlayer.h"
-#include "mc/world/actor/player/Inventory.h"
 #include "mc/world/containers/managers/models/ContainerManagerModel.h"
 #include "mc/world/events/BlockEventCoordinator.h"
+#include "mc/world/events/ExplosionStartedEvent.h"
 #include "mc/world/inventory/network/ContainerScreenContext.h"
 #include "mc/world/inventory/network/ItemStackNetManagerScreenStack.h"
 #include "mc/world/inventory/network/ItemStackNetManagerServer.h"
@@ -39,8 +40,10 @@
 #include "mc/world/level/BlockDestroySound.h"
 #include "mc/world/level/BlockSource.h"
 #include "mc/world/level/Explosion.h"
+#include "mc/world/level/GameType.h"
 #include "mc/world/level/Level.h"
 #include "mc/world/level/Spawner.h"
+#include "mc/server/commands/CommandPermissionLevel.h"
 #include "mc/world/level/block/Block.h"
 #include "mc/world/level/block/BlockChangeContext.h"
 #include "mc/world/level/dimension/Dimension.h"
@@ -58,18 +61,6 @@
 
 namespace gamemod_tacz {
 namespace {
-
-bool hasTemporaryInventory(Player const& player) {
-    auto const& inv = player.getInventory();
-    for (int slot = 0; slot < inv.getContainerSize(); ++slot) {
-        if (GunsmithSandbox::isTemporaryItem(inv.getItem(slot))) return true;
-    }
-    using SharedTypes::Legacy::ArmorSlot;
-    for (auto slot : {ArmorSlot::Head, ArmorSlot::Torso, ArmorSlot::Legs, ArmorSlot::Feet}) {
-        if (GunsmithSandbox::isTemporaryItem(player.getArmor(slot))) return true;
-    }
-    return GunsmithSandbox::isTemporaryItem(player.getOffhandSlot());
-}
 
 bool ownStackSlot(ItemStackRequestSlotInfo const& slot) {
     auto const& name = slot.mFullContainerName;
@@ -138,6 +129,13 @@ bool isAnonymousBlockChange(BlockChangeContext const& ctx) {
 
 // Nested engine work inherits the operation's guard only until the original call returns.
 thread_local Player const* closePlayer = nullptr;
+// Managed component explosions use the room's policy. Native blasts without a
+// managed center retain the legacy protected-area guard for overlapping terrain.
+struct RoomExplosion {
+    BlockSource const& region;
+    bool allowTerrain;
+};
+thread_local RoomExplosion const* roomExplosion = nullptr;
 thread_local bool protectingExplosion = false;
 
 template <typename T>
@@ -168,7 +166,7 @@ LL_TYPE_INSTANCE_HOOK(
         if (protector.shouldBlockDrop(player)) return ItemStackNetResult::CannotDropItem;
     }
     auto const state = protector.playerState(player);
-    if (state.inRoom || state.inGunsmith || hasTemporaryInventory(player)) {
+    if (state.inRoom || state.isInspecting) {
         return ItemStackNetResult::ActionRequestNotAllowed;
     }
     return origin(requestAction, removedItem, removeType);
@@ -187,14 +185,13 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     Player const& player = this->mPlayer;
     auto const state = ArenaProtector::getInstance().playerState(player);
-    if (state.inGunsmith || (state.inRoom && !ownTransfer(request)) || hasTemporaryInventory(player)) {
+    if (state.isInspecting || (state.inRoom && !ownTransfer(request))) {
         return ItemStackNetResult::ActionRequestNotAllowed;
     }
     return origin(request, isSrcHintSlot, isDstHintSlot, isSwap);
 }
 
-// Keep the vanilla handler's authority over the virtual UI transport: enforce the policy at
-// the BDS request ingress/transfer points, not before HologramLib handles its fake clicks.
+// Keep the vanilla request transport; restrict only the room inventory operations.
 LL_TYPE_INSTANCE_HOOK(
     InventoryBatchHook,
     ll::memory::HookPriority::Normal,
@@ -206,7 +203,7 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     Player const& player = this->mPlayer;
     auto const state = ArenaProtector::getInstance().playerState(player);
-    if (state.inGunsmith || hasTemporaryInventory(player)) return;
+    if (state.isInspecting) return;
     if (state.inRoom && !std::ranges::all_of(*batch.mRequests, [](auto const& request) {
             return request && ownStackRequest(*request);
         })) return;
@@ -222,7 +219,7 @@ LL_TYPE_INSTANCE_HOOK(
     ItemStack const& item,
     bool const       randomly
 ) {
-    if (ArenaProtector::getInstance().shouldBlockDrop(*this) || GunsmithSandbox::isTemporaryItem(item)) {
+    if (ArenaProtector::getInstance().shouldBlockDrop(*this)) {
         return false;
     }
     return origin(item, randomly);
@@ -262,23 +259,20 @@ LL_TYPE_INSTANCE_HOOK(
     if (!packet) return;
     if (auto* player = findPacketPlayer(source, packet->mSenderSubId)) {
         auto const state = ArenaProtector::getInstance().playerState(*player);
-        bool const quarantine = state.inGunsmith || hasTemporaryInventory(*player);
-        if (state.inRoom || quarantine) {
+        if (state.inRoom || state.isInspecting) {
             auto const& variant = *packet->mVariantTransaction;
             // Mismatch requests only tell BDS to resync, and may have the legacy cache field set.
             if (!std::holds_alternative<InventoryMismatchData>(variant)) {
                 if (!packet->mLegacySetItemSlots->empty()) return;
                 if (auto use = std::get_if<ItemUseInventoryTransaction>(&variant)) {
                     if (!hasNoLegacyWrites(use->mTransaction)) return;
-                    if (quarantine && use->mActionType != ItemUseInventoryTransaction::ActionType::Use) return;
-                    // Air-use reaches the LL use event, where sandbox controls are consumed.
                 } else if (auto normal = std::get_if<NormalTransactionData>(&variant)) {
-                    if (quarantine || !ownLegacyTransfers(normal->mTransaction)) return;
+                    if (state.isInspecting || !ownLegacyTransfers(normal->mTransaction)) return;
                 } else if (auto actor = std::get_if<ItemUseOnActorInventoryTransaction>(&variant)) {
-                    if (quarantine || actor->mActionType != ItemUseOnActorInventoryTransaction::ActionType::Attack
+                    if (actor->mActionType != ItemUseOnActorInventoryTransaction::ActionType::Attack
                         || !hasNoLegacyWrites(actor->mTransaction)) return;
                 } else if (auto release = std::get_if<ItemReleaseInventoryTransaction>(&variant)) {
-                    if (quarantine || !hasNoLegacyWrites(release->mTransaction)) return;
+                    if (!hasNoLegacyWrites(release->mTransaction)) return;
                 } else {
                     return;
                 }
@@ -307,19 +301,15 @@ LL_TYPE_INSTANCE_HOOK(
     using Input = PlayerAuthInputPacketPayload::InputData;
     bool const stackRequest = packet.mItemStackRequest || packet.mInputData->contains(Input::PerformItemStackRequest);
     bool const itemUse = packet.mItemUseTransaction || packet.mInputData->contains(Input::PerformItemInteraction);
-    bool const startUse = packet.mInputData->contains(Input::StartUsingItem);
-    if (stackRequest || itemUse || startUse) {
+    if (stackRequest || itemUse) {
         if (auto* player = findPacketPlayer(source, packet.mSenderSubId)) {
             auto const state = ArenaProtector::getInstance().playerState(*player);
-            bool const quarantine = state.inGunsmith || hasTemporaryInventory(*player);
-            if (quarantine && (stackRequest || startUse)) return;
-            if (stackRequest && state.inRoom && (!packet.mItemStackRequest || !ownStackRequest(*packet.mItemStackRequest))) {
+            if (stackRequest && (state.isInspecting || (state.inRoom && (!packet.mItemStackRequest || !ownStackRequest(*packet.mItemStackRequest))))) {
                 return;
             }
-            if (itemUse && (state.inRoom || quarantine)) {
+            if (itemUse && (state.inRoom || state.isInspecting)) {
                 auto const* use = packet.mItemUseTransaction.get();
                 if (!use || !use->mSlots->empty() || !hasNoLegacyWrites(use->mTransaction->mTransaction)) return;
-                if (quarantine && use->mTransaction->mActionType != ItemUseInventoryTransaction::ActionType::Use) return;
             }
         }
     }
@@ -340,7 +330,7 @@ LL_TYPE_INSTANCE_HOOK(
     if (packet->mContainerId != ContainerID::Inventory) {
         if (auto* player = findPacketPlayer(source, packet->mSenderSubId)) {
             auto const state = ArenaProtector::getInstance().playerState(*player);
-            if (state.inRoom || state.inGunsmith || hasTemporaryInventory(*player)) return;
+            if (state.inRoom || state.isInspecting) return;
         }
     }
     origin(source, std::move(packet));
@@ -355,25 +345,12 @@ LL_TYPE_INSTANCE_HOOK(
     NetworkIdentifier const& source,
     PlayerActionPacket const& packet
 ) {
-    if (packet.mAction == PlayerActionType::DropItem || packet.mAction == PlayerActionType::StartUsingItem) {
+    if (packet.mAction == PlayerActionType::DropItem) {
         if (auto* player = findPacketPlayer(source, packet.mSenderSubId)) {
-            auto& protector = ArenaProtector::getInstance();
-            if ((packet.mAction == PlayerActionType::DropItem && protector.shouldBlockDrop(*player))
-                || protector.playerState(*player).inGunsmith || hasTemporaryInventory(*player)) return;
+            if (ArenaProtector::getInstance().shouldBlockDrop(*player)) return;
         }
     }
     origin(source, packet);
-}
-
-LL_TYPE_INSTANCE_HOOK(
-    OpenInventoryHook,
-    ll::memory::HookPriority::Normal,
-    ServerPlayer,
-    &ServerPlayer::$openInventory,
-    void
-) {
-    if (ArenaProtector::getInstance().playerState(*this).inGunsmith || hasTemporaryInventory(*this)) return;
-    origin();
 }
 
 LL_TYPE_INSTANCE_HOOK(
@@ -386,10 +363,9 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     if (menu) {
         auto const state = ArenaProtector::getInstance().playerState(*this);
-        if (state.inGunsmith || hasTemporaryInventory(*this)) return;
         // A normal inventory remains available in rooms (direct slot swaps only). Reject
         // any world/actor model regardless of the block name or interaction path used.
-        if (state.inRoom && menu->getContainerType() != SharedTypes::Legacy::ContainerType::Inventory) return;
+        if ((state.inRoom || state.isInspecting) && menu->getContainerType() != SharedTypes::Legacy::ContainerType::Inventory) return;
     }
     origin(std::move(menu));
 }
@@ -406,10 +382,7 @@ LL_TYPE_INSTANCE_HOOK(
     auto* player = findPacketPlayer(source, packet.mSenderSubId);
     if (!player) return origin(source, packet);
     auto const state = ArenaProtector::getInstance().playerState(*player);
-    // Admission requires a settled cursor and real container before temporary inventory is issued.
-    // Do not let clients drive a separate server-side close/flush path during quarantine.
-    if (state.inGunsmith) return;
-    if (!state.inRoom && !state.inSetup && !hasTemporaryInventory(*player)) return origin(source, packet);
+    if (!state.inRoom && !state.inSetup && !state.isInspecting) return origin(source, packet);
     ScopedValue guard(closePlayer, static_cast<Player const*>(player));
     // Vanilla should still close and return ordinary cursor items to the inventory. It must
     // not spawn an item in the world if the inventory has no space for the returned stack.
@@ -428,7 +401,7 @@ LL_TYPE_INSTANCE_HOOK(
     Vec3 const& pos,
     int throwTime
 ) {
-    if (GunsmithSandbox::isTemporaryItem(stack) || (closePlayer && (!source || source == closePlayer))) return nullptr;
+    if (closePlayer && (!source || source == closePlayer)) return nullptr;
     return origin(region, stack, source, pos, throwTime);
 }
 
@@ -446,39 +419,75 @@ LL_TYPE_INSTANCE_HOOK(
 
 using MutableBlockEvent = EventRef<MutableBlockGameplayEvent<CoordinatorResult>>;
 
-void removeProtectedBlastBlocks(MutableBlockEvent& event) {
-    event.get().visit([](auto& ref) {
-        if constexpr (std::same_as<std::remove_cvref_t<decltype(ref.value())>, ExplosionStartedEvent>) {
-            auto& blast = ref.value();
-            int const dim = static_cast<int>(blast.mDimension.getDimensionId());
-            auto& protector = ArenaProtector::getInstance();
-            std::erase_if(*blast.mBlocks, [&](BlockPos const& pos) {
-                return protector.isProtectedArea(dim, static_cast<float>(pos.x), static_cast<float>(pos.y),
-                                                 static_cast<float>(pos.z));
-            });
-        }
-    });
+} // namespace
+
+LL_TYPE_INSTANCE_HOOK(
+    ArenaExplodeComponentHook,
+    ll::memory::HookPriority::Normal,
+    ExplodeComponent,
+    &ExplodeComponent::explode,
+    void,
+    Actor& actor,
+    Vec3 const& explosionPosition
+) {
+    auto& protector = ArenaProtector::getInstance();
+    bool const taczBullet = actor.getTypeName() == "tacz:bullet";
+    int const dim = static_cast<int>(actor.getDimensionId());
+    auto const& p = explosionPosition;
+    bool const allowed = protector.destructionPolicy(dim, p.x, p.y, p.z).allowExplosionDestroy;
+    if (!taczBullet && !allowed && !protector.isProtectedArea(dim, p.x, p.y, p.z)) {
+        ScopedValue<RoomExplosion const*> regionScope(roomExplosion, nullptr);
+        return origin(actor, explosionPosition);
+    }
+
+    // Preserve the component's original state after the MCAPI call, including on unwind.
+    // Never skip origin: the native particles and TaCZ's following sound must still play.
+    auto const tick = RoomManager::getInstance().currentTick();
+    RoomExplosion const scope{actor.getDimensionBlockSource(), allowed};
+    ScopedValue regionScope(roomExplosion, &scope);
+    ScopedValue breaks(this->mBreaksBlocks, allowed && this->mBreaksBlocks);
+    ScopedValue fire(this->mCausesFire, allowed && this->mCausesFire);
+    origin(actor, explosionPosition);
+    // TaCZ does its splash hurt/motion loop before entering the component.
+    if (taczBullet) CombatEngine::clearExplosionMotionSuppression(tick);
 }
 
 LL_TYPE_INSTANCE_HOOK(
-    ExplosionBlocksHook,
+    ArenaExplosionBlocksHook,
     ll::memory::HookPriority::Highest,
     BlockEventCoordinator,
     static_cast<CoordinatorResult (BlockEventCoordinator::*)(MutableBlockEvent)>(&BlockEventCoordinator::sendEvent),
     CoordinatorResult,
     MutableBlockEvent event
 ) {
-    if (!ConfigManager::getInstance().get().tacz.blockExplosiveTerrainDamage) return origin(event);
-    // The in/out affected set is independent of the source or center of the blast. Prune before
-    // handlers see it and after they run (e.g. a script may replace the affected-block set).
-    removeProtectedBlastBlocks(event);
+    if (!roomExplosion && !protectingExplosion) return origin(event);
+    auto filter = [&](bool record) {
+        event.get().visit([&](auto& ref) {
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(ref.value())>, ExplosionStartedEvent>) {
+                auto& blast = ref.value();
+                int const dim = static_cast<int>(blast.mDimension.getDimensionId());
+                auto& protector = ArenaProtector::getInstance();
+                std::erase_if(*blast.mBlocks, [&](BlockPos const& pos) {
+                    float const x = static_cast<float>(pos.x), y = static_cast<float>(pos.y), z = static_cast<float>(pos.z);
+                    if (!roomExplosion) return protector.isProtectedArea(dim, x, y, z);
+                    // Keep the center decision authoritative even if a script adds blast blocks.
+                    if (!roomExplosion->allowTerrain || dim != static_cast<int>(roomExplosion->region.getDimensionId())
+                        || !protector.destructionPolicy(dim, x, y, z).allowExplosionDestroy) return true;
+                    return record && !protector.recordDirtyBlock(roomExplosion->region, pos);
+                });
+            }
+        });
+    };
+    // Scripts can replace the in/out affected set. Filter both sides and capture
+    // the original blocks of the final allowed set before native destruction.
+    filter(false);
     auto const result = origin(event);
-    removeProtectedBlastBlocks(event);
+    filter(true);
     return result;
 }
 
 LL_TYPE_INSTANCE_HOOK(
-    BulletBlockDestroyHook,
+    ArenaBulletBlockDestroyHook,
     ll::memory::HookPriority::Normal,
     Level,
     &Level::$destroyBlock,
@@ -489,29 +498,25 @@ LL_TYPE_INSTANCE_HOOK(
     BlockChangeContext const& ctx,
     BlockDestroySound sound
 ) {
-    // TaCZ v1.2.0-beta.1 BulletSystem.cpp destroys configured hit blocks with exactly this
-    // anonymous no-drop + sound path. The list is operator-configurable, not just vanilla glass.
-    // BDS does not provide caller provenance here; an identical anonymous operation is also denied.
+    // Match both the documented native call shape and a same-region, same-tick
+    // observation. Player/command mutations aren't classified merely by block type.
     if (!dropResources && sound == BlockDestroySound::Play && isAnonymousBlockChange(ctx)
-        && protectedBlock(region, pos)) return false;
+        && CombatEngine::consumeAmmoBlockHit(region, pos)) {
+        int const dim = static_cast<int>(region.getDimensionId());
+        auto& protector = ArenaProtector::getInstance();
+        auto const policy = protector.destructionPolicy(
+            dim, static_cast<float>(pos.x), static_cast<float>(pos.y), static_cast<float>(pos.z));
+        if (policy.allowGlassBreak) {
+            if (!protector.recordDirtyBlock(region, pos)) return false;
+        } else if (protectedBlock(region, pos)) {
+            return false;
+        }
+    }
     return origin(region, pos, dropResources, ctx, sound);
 }
 
-bool blockFirePlacement(BlockSource const& region, BlockPos const& pos, Block const& block,
-                        int updateFlags, ActorBlockSyncMessage const* sync, BlockChangeContext const& ctx) {
-    auto const& type = block.getTypeName();
-    if (protectingExplosion) {
-        // Some blast ignition is on the air above an affected block, not the affected block itself.
-        return (type == "minecraft:fire" || type == "minecraft:soul_fire") && protectedBlock(region, pos);
-    }
-    // Pinned TaCZ calls the normal five-argument setter to ignite anonymous ordinary fire in air;
-    // the incoming mutation's target, not the bullet hit block, controls protection.
-    return type == "minecraft:fire" && updateFlags == 3 && sync == nullptr && isAnonymousBlockChange(ctx)
-        && protectedBlock(region, pos) && region.getBlock(pos).isAir();
-}
-
 LL_TYPE_INSTANCE_HOOK(
-    ProtectedFirePlacementHook,
+    ArenaProtectedFirePlacementHook,
     ll::memory::HookPriority::Normal,
     BlockSource,
     &BlockSource::$setBlock,
@@ -522,12 +527,19 @@ LL_TYPE_INSTANCE_HOOK(
     ActorBlockSyncMessage const* sync,
     BlockChangeContext const& ctx
 ) {
-    if (blockFirePlacement(*this, pos, block, updateFlags, sync, ctx)) return false;
+    auto const& type = block.getTypeName();
+    if ((protectingExplosion || roomExplosion) && (type == "minecraft:fire" || type == "minecraft:soul_fire")) {
+        if (!ArenaProtector::getInstance().allowExplosionFire(*this, pos)) return false;
+    } else if (type == "minecraft:fire" && updateFlags == 3 && sync == nullptr && isAnonymousBlockChange(ctx)
+        && protectedBlock(*this, pos) && getBlock(pos).isAir()) {
+        // Preserve the existing protected-area incendiary guard outside explosions.
+        return false;
+    }
     return origin(pos, block, updateFlags, sync, ctx);
 }
 
 LL_TYPE_INSTANCE_HOOK(
-    ExplosionFirePlacementHook,
+    ArenaExplosionFirePlacementHook,
     ll::memory::HookPriority::Normal,
     BlockSource,
     static_cast<bool (BlockSource::*)(BlockPos const&, Block const&, int, std::shared_ptr<BlockActor>,
@@ -540,17 +552,21 @@ LL_TYPE_INSTANCE_HOOK(
     ActorBlockSyncMessage const* sync,
     BlockChangeContext const& ctx
 ) {
-    if (protectingExplosion && blockFirePlacement(*this, pos, block, updateFlags, sync, ctx)) return false;
+    if (protectingExplosion || roomExplosion) {
+        auto const& type = block.getTypeName();
+        if ((type == "minecraft:fire" || type == "minecraft:soul_fire")
+            && !ArenaProtector::getInstance().allowExplosionFire(*this, pos)) return false;
+    }
     return origin(pos, block, updateFlags, std::move(blockActor), sync, ctx);
 }
-
-} // namespace
 
 struct ArenaProtector::Impl {
     bool enabled = false;
 
-    PlayerStateQueryFn   playerQuery;
-    ProtectedAreaQueryFn areaQuery;
+    PlayerStateQueryFn           playerQuery;
+    ProtectedAreaQueryFn         areaQuery;
+    RoomDestructionPolicyQueryFn destructionQuery;
+    DirtyBlockCallback           dirtyBlock;
 
     std::vector<std::pair<bool (*)(), char const*>> unhooks;
     std::vector<ll::event::ListenerPtr> listeners;
@@ -568,6 +584,40 @@ ArenaProtector::~ArenaProtector() { disable(); }
 void ArenaProtector::setCallbacks(PlayerStateQueryFn playerQuery, ProtectedAreaQueryFn areaQuery) {
     mImpl->playerQuery = std::move(playerQuery);
     mImpl->areaQuery   = std::move(areaQuery);
+}
+
+void ArenaProtector::setRoomDestructionPolicy(RoomDestructionPolicyQueryFn query, DirtyBlockCallback onDirtyBlock) {
+    mImpl->destructionQuery = std::move(query);
+    mImpl->dirtyBlock = std::move(onDirtyBlock);
+}
+
+RoomDestructionPolicy ArenaProtector::destructionPolicy(int dim, float x, float y, float z) const {
+    if (!mImpl->destructionQuery || !mImpl->dirtyBlock) return {};
+    try {
+        return mImpl->destructionQuery(dim, x, y, z);
+    } catch (...) {
+        logger().error("Arena destruction policy failed; protected mutations are disabled");
+        return {};
+    }
+}
+
+bool ArenaProtector::recordDirtyBlock(BlockSource const& region, BlockPos const& pos) const {
+    if (!mImpl->dirtyBlock) return false;
+    try {
+        mImpl->dirtyBlock(region, pos);
+        return true;
+    } catch (...) {
+        logger().error("Arena dirty block capture failed at ({}, {}, {}); mutation blocked", pos.x, pos.y, pos.z);
+        return false;
+    }
+}
+
+bool ArenaProtector::allowExplosionFire(BlockSource const& region, BlockPos const& pos) const {
+    if (!roomExplosion) return !protectedBlock(region, pos);
+    if (!roomExplosion->allowTerrain || region.getDimensionId() != roomExplosion->region.getDimensionId()) return false;
+    auto const policy = destructionPolicy(static_cast<int>(region.getDimensionId()),
+        static_cast<float>(pos.x), static_cast<float>(pos.y), static_cast<float>(pos.z));
+    return policy.allowExplosionDestroy && recordDirtyBlock(region, pos);
 }
 
 bool ArenaProtector::hasOpenVanillaScreen(Player const& player) {
@@ -589,7 +639,7 @@ PlayerProtectionState ArenaProtector::playerState(Player const& player) const {
 
 bool ArenaProtector::shouldBlockDrop(Player const& player) const {
     auto const st = playerState(player);
-    return st.inRoom || st.inSetup || st.inGunsmith;
+    return st.inRoom || st.inSetup || st.isInspecting;
 }
 
 bool ArenaProtector::isProtectedArea(int dim, float x, float y, float z) const {
@@ -620,15 +670,15 @@ void ArenaProtector::enable() {
         install.operator()<AuthInputInventoryHook>("AuthInputInventoryHook");
         install.operator()<EquipmentInventoryHook>("EquipmentInventoryHook");
         install.operator()<PlayerDropActionHook>("PlayerDropActionHook");
-        install.operator()<OpenInventoryHook>("OpenInventoryHook");
         install.operator()<OpenWorldContainerHook>("OpenWorldContainerHook");
         install.operator()<ContainerCloseHook>("ContainerCloseHook");
         install.operator()<CloseItemSpawnHook>("CloseItemSpawnHook");
         install.operator()<ExplosionProtectHook>("ExplosionProtectHook");
-        install.operator()<ExplosionBlocksHook>("ExplosionBlocksHook");
-        install.operator()<BulletBlockDestroyHook>("BulletBlockDestroyHook");
-        install.operator()<ProtectedFirePlacementHook>("ProtectedFirePlacementHook");
-        install.operator()<ExplosionFirePlacementHook>("ExplosionFirePlacementHook");
+        install.operator()<ArenaExplodeComponentHook>("ExplodeComponent::explode");
+        install.operator()<ArenaExplosionBlocksHook>("ArenaExplosionBlocksHook");
+        install.operator()<ArenaBulletBlockDestroyHook>("Level::$destroyBlock");
+        install.operator()<ArenaProtectedFirePlacementHook>("ArenaProtectedFirePlacementHook");
+        install.operator()<ArenaExplosionFirePlacementHook>("ArenaExplosionFirePlacementHook");
     } catch (...) {
         disable();
         throw;
@@ -637,12 +687,29 @@ void ArenaProtector::enable() {
     auto& bus = ll::event::EventBus::getInstance();
     mImpl->listeners.reserve(5);
 
+    auto const isOpCreativeBypass = [](Player const& player, PlayerProtectionState const& st) {
+        if (st.inRoom) return false;
+        bool const op = st.isOp || player.isOperator()
+            || player.getCommandPermissionLevel() >= CommandPermissionLevel::GameDirectors;
+        bool const creative = player.getPlayerGameType() == GameType::Creative || player.isCreative();
+        return op && (st.inSetup || creative);
+    };
+
     mImpl->listeners.push_back(bus.emplaceListener<ll::event::PlayerDestroyBlockEvent>(
-        [this](ll::event::PlayerDestroyBlockEvent& ev) {
+        [this, isOpCreativeBypass](ll::event::PlayerDestroyBlockEvent& ev) {
             if (!mImpl->playerQuery) return;
             auto const& player = ev.self();
             auto const  st     = mImpl->playerQuery(player);
-            if (st.inRoom || st.inGunsmith || (st.inProtectedLobby && !st.inSetup)) {
+            auto const& editPos = ev.pos();
+            BlockLocation const target{static_cast<int>(player.getDimensionId()), editPos.x, editPos.y, editPos.z};
+            auto const uuid = player.getUuid().asString();
+            auto& setup = SetupSessionManager::getInstance();
+            if (setup.hasEditReservation(uuid) || RoomManager::getInstance().isTemplateEditBlock(target)) {
+                if (!st.isOp || !setup.canEditBlock(uuid, target)) ev.cancel();
+                return;
+            }
+            if (isOpCreativeBypass(player, st)) return;
+            if (st.inRoom || (RoomManager::getInstance().isPlayerInProtectedLobby(player) && !st.inSetup)) {
                 ev.cancel();
                 return;
             }
@@ -661,11 +728,20 @@ void ArenaProtector::enable() {
     ));
 
     mImpl->listeners.push_back(bus.emplaceListener<ll::event::PlayerPlacingBlockEvent>(
-        [this](ll::event::PlayerPlacingBlockEvent& ev) {
+        [this, isOpCreativeBypass](ll::event::PlayerPlacingBlockEvent& ev) {
             if (!mImpl->playerQuery) return;
             auto const& player = ev.self();
             auto const  st     = mImpl->playerQuery(player);
-            if (st.inRoom || st.inGunsmith || (st.inProtectedLobby && !st.inSetup)) {
+            auto const& editPos = ev.pos();
+            BlockLocation const target{static_cast<int>(player.getDimensionId()), editPos.x, editPos.y, editPos.z};
+            auto const uuid = player.getUuid().asString();
+            auto& setup = SetupSessionManager::getInstance();
+            if (setup.hasEditReservation(uuid) || RoomManager::getInstance().isTemplateEditBlock(target)) {
+                if (!st.isOp || !setup.canEditBlock(uuid, target)) ev.cancel();
+                return;
+            }
+            if (isOpCreativeBypass(player, st)) return;
+            if (st.inRoom || (RoomManager::getInstance().isPlayerInProtectedLobby(player) && !st.inSetup)) {
                 ev.cancel();
                 return;
             }
@@ -683,7 +759,7 @@ void ArenaProtector::enable() {
         [this](ll::event::PlayerPickUpItemEvent& ev) {
             if (!mImpl->playerQuery) return;
             auto const st = mImpl->playerQuery(ev.self());
-            if (st.inRoom || st.inSetup || st.inGunsmith || GunsmithSandbox::isTemporaryItem(ev.itemActor().item())) {
+            if (st.inRoom || st.inSetup || st.isInspecting) {
                 ev.cancel();
             }
         }
@@ -694,17 +770,9 @@ void ArenaProtector::enable() {
             auto const st = playerState(ev.self());
             // This catches non-menu item exchanges too (item frames, jukeboxes, pots,
             // chiseled bookshelves, campfires, etc.). Entry has already handled toolbar use.
-            if (st.inGunsmith || (st.inRoom && !st.inSetup) || GunsmithSandbox::isTemporaryItem(ev.item())) {
+            if ((st.inRoom && !st.inSetup) || st.isInspecting) {
                 ev.cancel();
             }
-        }, ll::event::EventPriority::Low
-    ));
-
-    mImpl->listeners.push_back(bus.emplaceListener<ll::event::PlayerUseItemEvent>(
-        [this](ll::event::PlayerUseItemEvent& ev) {
-            // Entry's higher priority listener may consume authenticated save/cancel controls;
-            // it never needs to permit a vanilla use for the underlying temporary stack.
-            if (playerState(ev.self()).inGunsmith || GunsmithSandbox::isTemporaryItem(ev.item())) ev.cancel();
         }, ll::event::EventPriority::Low
     ));
 

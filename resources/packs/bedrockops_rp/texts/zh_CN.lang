@@ -1,0 +1,16 @@
+item.bedrockops:lobby_hub.name=战局终端
+item.bedrockops:gunsmith_kit.name=枪匠工具箱
+item.bedrockops:armory_shop.name=军需补给卡
+item.bedrockops:admin_panel.name=管理员终端
+item.bedrockops:team_selector.name=阵营徽章
+item.bedrockops:loadout_selector.name=战术配装板
+item.bedrockops:ready_toggle.name=就绪开关
+item.bedrockops:host_console.name=房主控制台
+item.bedrockops:leave_room.name=撤离信标
+item.bedrockops:wand_bounds.name=区域框选仪
+item.bedrockops:marker_gather.name=集结标定仪
+item.bedrockops:marker_red.name=红队标定仪
+item.bedrockops:marker_blue.name=蓝队标定仪
+item.bedrockops:marker_objective.name=目标标定仪
+item.bedrockops:setup_undo.name=撤销操作器
+item.bedrockops:setup_save.name=模板保存仪

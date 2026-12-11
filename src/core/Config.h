@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Types.h"
+#include "arena/SlotPool.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -9,6 +10,7 @@
 
 namespace gamemod_tacz {
 
+// Legacy config compatibility only; no runtime UI fallback.
 struct UiConfig {
     UiStylePreference defaultPreference      = UiStylePreference::Auto;
     EffectiveUiMode   desktopDefault         = EffectiveUiMode::Chest;
@@ -22,8 +24,6 @@ struct UiConfig {
 
 struct LoadoutConfig {
     int  maxCustomSlotsPerPlayer   = 5;
-    bool allowGunsmithSandbox      = false;
-    int  sandboxTimeoutSec         = 180;
     bool strictAttachmentWhitelist = true;
     bool autoProvideAmmo           = true;
 
@@ -65,9 +65,6 @@ struct TaczConfig {
 struct HologramLibConfig {
     uint32_t minApiVersion          = 0x012B00u;
     bool     enableSetupVisuals     = true;
-    bool     enableSidebar          = true;
-    bool     enableBossBar          = true;
-    bool     enableContainerPreview = true;
 
     [[nodiscard]] bool operator==(HologramLibConfig const&) const noexcept = default;
 };
@@ -79,12 +76,22 @@ struct DebugConfig {
     [[nodiscard]] bool operator==(DebugConfig const&) const noexcept = default;
 };
 
+inline bool operator==(ArenaPoolConfig const& a, ArenaPoolConfig const& b) noexcept {
+    return a.dimensionId == b.dimensionId && a.originOffsetX == b.originOffsetX && a.originOffsetZ == b.originOffsetZ
+        && a.slotSpacing == b.slotSpacing && a.baseY == b.baseY && a.maxSlots == b.maxSlots
+        && a.cleanupPolicy == b.cleanupPolicy && a.lobbyMinDistance == b.lobbyMinDistance
+        && a.maxTemplateSpan == b.maxTemplateSpan && a.cachedReuseTtl == b.cachedReuseTtl;
+}
+
 struct PluginConfig {
     int               schemaVersion = 1;
-    std::string       commandPrefix = "game";
+    std::string       commandPrefix = "bo";
     std::string       language      = "zh_CN";
     GlobalLobbyConfig globalLobby{false, Location{0, 0.5f, 65.0f, 0.5f, 0.0f, 0.0f}, true, true, false};
     UiConfig          ui;
+    ArenaPoolConfig   arenaPool;
+    ArenaBounds       lobbyBounds;
+    float             lobbyProtectRadius = 16.0f;
     LoadoutConfig     loadout;
     DefaultsConfig    defaults;
     TaczConfig        tacz;

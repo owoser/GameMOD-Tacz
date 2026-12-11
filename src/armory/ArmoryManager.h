@@ -2,12 +2,16 @@
 
 #include "armory/LoadoutTypes.h"
 #include "core/Types.h"
+#include "economy/EconomyTypes.h"
 #include "room/RoomTypes.h"
 
+#include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 class ItemStack;
@@ -17,6 +21,66 @@ class Player;
 namespace gamemod_tacz {
 
 class SqliteDb;
+[[nodiscard]] std::string_view resolveShopTaczEntityId(std::string_view itemId, std::vector<ArmoryItem> const& rows);
+
+namespace armory_access {
+
+[[nodiscard]] constexpr bool isWeapon(ArmoryCategory category) {
+    return category == ArmoryCategory::Primary || category == ArmoryCategory::Secondary;
+}
+
+// Inject the pure identity resolver so L0 can test the policy without linking the native armory.
+[[nodiscard]] inline bool productMatchesIdentity(economy::ShopItem const& product, ArmoryItem const& row,
+                                                 auto const& resolveEntityId) {
+    bool const categoryMatches = isWeapon(row.category)
+        ? product.category == economy::ShopCategory::Primary || product.category == economy::ShopCategory::Secondary
+        : economy::toString(product.category) == toString(row.category);
+    return product.permanent && categoryMatches && (product.itemId == row.id
+        || (!row.taczEntityId.empty() && resolveEntityId(product.itemId) == row.taczEntityId));
+}
+
+[[nodiscard]] inline bool productMatchesEnabled(economy::ShopItem const& product, ArmoryItem const& row,
+                                                auto const& resolveEntityId) {
+    return product.enabled && productMatchesIdentity(product, row, resolveEntityId);
+}
+
+[[nodiscard]] inline bool hasPermanentOwnership(ArmoryItem const& row, economy::ShopCatalog const& shop,
+                                                auto const& owned, auto const& resolveEntityId) {
+    if (owned.contains(row.id) || (!row.taczEntityId.empty() && owned.contains(row.taczEntityId))) return true;
+    // Disabled SKUs still identify permanent purchases; taking a SKU down must not revoke those purchases.
+    return std::ranges::any_of(shop.items, [&](auto const& product) {
+        return owned.contains(product.itemId) && productMatchesIdentity(product, row, resolveEntityId);
+    });
+}
+
+[[nodiscard]] inline economy::ShopItem const* resolveProduct(economy::ShopCatalog const& shop, ArmoryItem const& row,
+                                                             auto const& resolveEntityId) {
+    auto const it = std::ranges::find_if(shop.items, [&](auto const& product) {
+        return productMatchesEnabled(product, row, resolveEntityId);
+    });
+    return it == shop.items.end() ? nullptr : &*it;
+}
+
+[[nodiscard]] constexpr bool isFreeProduct(economy::ShopItem const& product) {
+    return product.price == 0 && product.prerequisiteItemId.empty();
+}
+
+[[nodiscard]] inline bool isListedFreeInShop(ArmoryItem const& row, economy::ShopCatalog const& shop,
+                                             auto const& resolveEntityId) {
+    return std::ranges::any_of(shop.items, [&](auto const& product) {
+        return isFreeProduct(product) && productMatchesEnabled(product, row, resolveEntityId);
+    });
+}
+
+[[nodiscard]] inline bool unlocked(ArmoryItem const& row, economy::ShopCatalog const& shop, auto const& owned,
+                                   auto const& resolveEntityId, auto const& hasLegacyWeaponUnlock) {
+    if (!row.enabled) return false;
+    if (hasPermanentOwnership(row, shop, owned, resolveEntityId)) return true;
+    if (isListedFreeInShop(row, shop, resolveEntityId)) return true;
+    return isWeapon(row.category) && row.requiredKills > 0 && hasLegacyWeaponUnlock(row.id);
+}
+
+} // namespace armory_access
 
 class ArmoryManager {
 public:
@@ -42,7 +106,6 @@ public:
     [[nodiscard]] std::vector<ArmoryItem> getAttachmentsForSlot(
         AttachmentSlot slot, std::string const& baseWeaponId = "", std::string const& trustedTemplateB64 = ""
     ) const;
-    [[nodiscard]] bool refitCapabilityAvailable(std::string& outReason) const;
     [[nodiscard]] std::string trustedGunTemplateForLoadout(
         PlayerCustomLoadout const& loadout, bool primary
     ) const;
@@ -65,13 +128,19 @@ public:
         std::string&                  outError
     );
 
+    [[nodiscard]] static bool resolveAutoCategory(ItemStack const& stack, std::optional<ArmoryCategory>& outCategory,
+                                                  std::optional<AttachmentSlot>& outSlot, std::string& outError);
+    [[nodiscard]] static std::string displayLabel(ArmoryItem const& item);
+    void addShopTaczIdentities(nlohmann::json& catalog) const;
+    [[nodiscard]] bool ensureShopArmoryBacked(economy::ShopCatalog const& catalog, std::string& error);
+    bool setItemCategory(std::string const& id, ArmoryCategory newCat, std::string& outError);
     bool removeItem(std::string const& id, std::string& outError);
     bool setWeaponUnlockPrice(std::string const& id, int price, std::string& outError);
 
     int importChestToArmory(
         Level&                        level,
         BlockLocation const&          chestLoc,
-        ArmoryCategory                cat,
+        std::optional<ArmoryCategory>  category, // nullopt: classify each TaCZ stack independently
         std::optional<AttachmentSlot> defaultSlot,
         std::vector<std::string>&     outImportedIds,
         std::string&                  outError
@@ -162,13 +231,10 @@ public:
         std::string&       outError
     );
 
-    bool saveAuditedWeaponToCustomSlot(
-        std::string const&          uuid,
-        int                         slotIndex,
-        bool                        isPrimary,
-        CustomizedWeaponSpec const& spec,
-        std::string&                outError
-    );
+    // Policy for enabled armory rows at custom match issuance. Invoked without the armory mutex.
+    // An empty predicate restores the legacy WeaponProgression/enabled-only fallback.
+    using ItemAccessPredicate = std::function<bool(std::string_view uuid, ArmoryItem const& item)>;
+    void setItemAccessPredicate(ItemAccessPredicate predicate);
 
     // Match equipment dispensing
     [[nodiscard]] std::string resolveDefaultLoadoutRef() const;
@@ -214,6 +280,7 @@ private:
     SqliteDb*             mDb = nullptr;
     ArmoryData            mArmory;
     KitsData              mKits;
+    ItemAccessPredicate   mItemAccessPredicate;
 };
 
 } // namespace gamemod_tacz

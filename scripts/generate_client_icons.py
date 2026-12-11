@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic generator for the finalized GameMOD-Tacz client UI icon library.
+"""Deterministic generator for the finalized Bedrock Ops client UI icon library.
 
 Style: Battlefield x COD military flat silhouette (64x64 RGBA, straight pure-white alpha mask).
 All source icons are rendered on a 512x512 single-channel alpha canvas (8x supersampling)
@@ -1636,7 +1636,7 @@ def export_final_icons(out_root: Path, preview_dir: Path | None) -> None:
 
     manifest = {
         "schemaVersion": 2,
-        "title": "GameMOD-Tacz 客户端正式定稿图标库（战地 × COD 融合军工风）",
+        "title": "基岩行动 (Bedrock Ops) 客户端正式定稿图标库（战地 × COD 融合军工风）",
         "style": "bf_cod_military_flat_silhouette",
         "format": "RGBA8_straight_white_mask",
         "sizePx": OUT_SIZE,
@@ -1654,7 +1654,7 @@ def export_final_icons(out_root: Path, preview_dir: Path | None) -> None:
         for stale in preview_dir.glob("*.png"):
             stale.unlink()
         build_catalog_sheet(
-            "GameMOD-Tacz 客户端定稿图标库 · 战地 × COD 融合军工风",
+            "基岩行动 (Bedrock Ops) 客户端定稿图标库 · 战地 × COD 融合军工风",
             ICONS,
             CATEGORIES,
             rendered,

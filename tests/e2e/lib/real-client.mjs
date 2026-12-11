@@ -1,23 +1,58 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BeDDClient, execBeDDAsync } from './bedd-client.mjs';
-import { loadBedboo, stripMcFormatting } from './bot-swarm.mjs';
+import { loadBedboo, resolveBedbooPath, stripMcFormatting } from './bot-swarm.mjs';
 
-const GAME_VERSION = '1.26.60.05';
+const VERSION_JSON = JSON.parse(
+  readFileSync(new URL('../../../version.json', import.meta.url), 'utf8').replace(/^\uFEFF/, ''),
+);
+
+export const RELEASE = Object.freeze({
+  bds: '1.26.60.6', client: '1.26.60.05', ll: VERSION_JSON.leviLaminaVersion,
+  tacz: '1.2.0-beta.2', bedrockOps: VERSION_JSON.version, urde: '1.1.0',
+});
+const GAME_VERSION = RELEASE.client;
 const BEDD_VERSION = '0.4.0';
+
+async function checkManifest(root, name, version, side) {
+  const file = path.join(root, 'mods', name, 'manifest.json');
+  const contents = await fs.readFile(file, 'utf8');
+  const manifest = JSON.parse(contents.replace(/^\uFEFF/, ''));
+  assert.equal(manifest.version, version, `${name} version in the dedicated ${side ?? 'test'} installation`);
+  if (side) assert.equal(manifest.platform, side, `${name} ${side} module platform`);
+}
 const LOOPBACK = '127.0.0.1';
 const JOIN_UNAVAILABLE = 'ClientInstance::update could not be hooked';
+
+function cliErrorSummary(error) {
+  // Sanitize before truncating; a token cut at the summary boundary must not
+  // end up shorter than the hex redaction threshold. Never retain the original error.
+  return [error?.stderr, error?.stdout]
+    .filter((text) => typeof text === 'string' && text.trim())
+    .map((text) => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ''))
+    .map((text) => text.replace(/("[\w-]*token[\w-]*"\s*:\s*)(?:"(?:\\.|[^"\\])*(?:"|$)|[\[{][\s\S]*$|[^\s,}\]]+)/gi, '$1"<redacted>"'))
+    .join(' | ')
+    .replace(/([?&]token=|\bBearer\s+|--token(?:=|\s+))[^\s"'&#]+/gi, '$1<redacted>')
+    .replace(/[\da-f]{32,}/gi, '<redacted>')
+    .replace(/[\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 300);
+}
 
 async function cli(args, { timeout = 30000 } = {}) {
   try {
     return await execBeDDAsync(args, { json: true, timeout });
   } catch (error) {
-    // BeDD CLI results may carry endpoint tokens in stdout. Do not forward stdout,
-    // stderr, the original exception, or the response object to Node's reporter.
     const status = Number.isInteger(error?.code) ? ` (exit ${error.code})` : '';
-    throw new Error(`BeDD ${args[0]} command failed${status}; inspect the dedicated clone/server logs`);
+    const summary = cliErrorSummary(error);
+    const operation = args.slice(0, args[0] === 'server' || args[0] === 'instance' ? 2 : 1).join(' ');
+    throw new Error(`BeDD ${operation} command failed${status}${summary ? `: ${summary}` : '; inspect the dedicated clone/server logs'}`);
   }
 }
 
@@ -129,20 +164,17 @@ export async function launchRealClient({ slot = 1 } = {}) {
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
     throw new Error('Client instance must be under the dedicated BEDD_INSTANCES_DIR');
   }
-  const installed = async (dir, version) => {
-    const manifest = JSON.parse(await fs.readFile(path.join(instanceDir, 'mods', dir, 'manifest.json'), 'utf8'));
-    assert.equal(manifest.version, version, `${dir} version in the dedicated client clone`);
-    if (dir === 'tacz') assert.equal(manifest.platform, 'client', 'TaCZ client module, not BDS module');
-  };
-  await installed('LeviLamina', '26.60.13');
-  await installed('tacz', '1.2.0-beta.1');
-  await installed('UtilityRenderDistanceExpansion', '1.1.0');
+  await checkManifest(instanceDir, 'LeviLamina', RELEASE.ll);
+  await checkManifest(instanceDir, 'tacz', RELEASE.tacz, 'client');
+  await checkManifest(instanceDir, 'UtilityRenderDistanceExpansion', RELEASE.urde, 'client');
+  await checkManifest(instanceDir, 'BedrockOps', RELEASE.bedrockOps, 'client');
+  await fs.access(path.join(instanceDir, 'mods', 'BedrockOps', 'BedrockOps.dll'));
   const config = JSON.parse(await fs.readFile(path.join(instanceDir, 'mods', 'BeDD', 'config', 'config.json'), 'utf8'));
   assert.ok(['ClientServer', 'Remote'].includes(config.mode), 'Configure the client clone in ClientServer or Remote mode');
   const logPath = path.join(instanceDir, 'logs', 'latest.log');
   const beforeLaunch = await logStat(logPath);
   const startedAt = Date.now();
-  const label = `gamemod-real-e2e-${process.pid}`;
+  const label = `bedrockops-real-e2e-${process.pid}`;
   const launched = await cli(['launch', '--dir', instanceDir, '--detach', '--exclusive-signaling', '--lock-timeout', '20s',
     '--label', label, ...(config.manager === false ? ['--no-manager'] : []), '--json']);
   if (!validPid(launched?.pid)) throw new Error('BeDD did not return the newly launched client PID');
@@ -183,6 +215,10 @@ export async function startRealClientServer(name) {
   assert.equal(properties['online-mode'], 'false', 'Offline bots are permitted only in the disposable loopback BDS slot');
   assert.equal(properties['allow-cheats'], 'true', 'Cheats are needed to provision the disposable BDS test range');
   assert.match(properties['server-udp-ports'] ?? '', /^127\.0\.0\.1:\d+-\d+:\d+-\d+$/, 'Use a loopback NetherNet UDP port range');
+  await checkManifest(server.dir, 'LeviLamina', RELEASE.ll);
+  await checkManifest(server.dir, 'tacz', RELEASE.tacz, 'server');
+  await checkManifest(server.dir, 'UtilityRenderDistanceExpansion', RELEASE.urde, 'server');
+  await checkManifest(server.dir, 'BedrockOps', RELEASE.bedrockOps, 'server');
   // The installed BeDD CLI requires this override for third-party BDS mods.
   // Only pass it after the dedicated slot's loopback properties and module check above.
   const entry = await cli(['server', 'start', name, '--allow-firewall-prompt', '--detach', '--timeout', '120', '--json'],
@@ -190,10 +226,33 @@ export async function startRealClientServer(name) {
   if (!validPid(entry?.pid)) throw new Error('BeDD did not return the dedicated server PID');
   let client;
   const pid = entry.pid;
+  let released = false;
+  let cleanSince, lastExitState;
+  async function waitForExit() {
+    if (released) return;
+    await poll(async () => {
+      const alive = isAlive(pid);
+      if (alive) { cleanSince = undefined; lastExitState = 'owned BDS still alive'; return false; }
+      const current = (await list()).find((candidate) => candidate.name === name);
+      const stillDiscovered = (await cli(['ps', '--json'])).some((process) => process.pid === pid);
+      lastExitState = `server list: running=${current?.running}, pid=${current?.pid}; ps retained PID=${stillDiscovered}`;
+      if (current?.running !== false || current?.pid !== null || stillDiscovered) {
+        cleanSince = undefined;
+        return false;
+      }
+      // BeDD 0.4.0 can report an idle slot before its console host finishes
+      // releasing the stop event/log. A restart in that window can time out
+      // with an empty console.log even though the previous run stopped cleanly.
+      cleanSince ??= performance.now();
+      return performance.now() - cleanSince >= 12000;
+    }, { label: `BDS PID ${pid} exit and BeDD slot ${name} release`, timeoutMs: 135000, describe: () => lastExitState });
+    released = true;
+  }
   async function stop() {
     client?.close();
+    if (released) return;
     const current = (await list()).find((candidate) => candidate.name === name);
-    if (current?.pid === pid) await cli(['server', 'stop', name, '--json'], { timeout: 45000 });
+    if (current?.pid === pid && isAlive(pid)) await cli(['server', 'stop', name, '--json'], { timeout: 45000 });
   }
   try {
     const endpoint = await poll(async () => {
@@ -203,44 +262,65 @@ export async function startRealClientServer(name) {
     client = await connectEndpoint(validateEndpoint(endpoint, pid, 'server'));
     await client.waitForServerReady();
     assert.ok(Number.isSafeInteger(entry.port) && entry.port > 0, 'BeDD BDS IPv4 port');
-    return { client, port: entry.port, serverDir: server.dir, stop };
+    return {
+      client, port: entry.port, serverDir: server.dir, stop, waitForExit,
+    };
   } catch (error) {
     try { await stop(); } catch (cleanup) { throw new AggregateError([error, cleanup], 'BeDD server startup and cleanup failed'); }
     throw error;
   }
 }
 
-export async function ensureFixtureSurvival(server, target) {
-  assert.match(target, /^@a\[name="[\p{L}\p{N} _.-]{1,32}"\]$/u, 'Use one exact test player selector');
-  const select = (mode) => `${target.slice(0, -1)},m=${mode}]`;
-  for (const mode of ['survival', 'adventure', 'creative', 'spectator']) {
-    if (!(await server.command(`testfor ${select(mode)}`)).success) continue;
-    if (mode === 'survival') return async () => {};
-    const applied = await server.command(`gamemode survival ${select(mode)}`);
-    assert.ok(applied.success, 'Set the disposable real-player fixture to survival');
-    return async () => {
-      const restored = await server.command(`gamemode ${mode} ${select('survival')}`);
-      assert.ok(restored.success, 'Restore the disposable real player’s original mode');
-    };
-  }
-  throw new Error('Unable to detect the disposable real-player fixture’s game mode');
-}
-
-export async function attachRealClientObserver(pid) {
-  // This transport replays and observes the already-joined real client's tap;
-  // it does not create another game connection or take over its identity.
-  const bot = loadBedboo().createBot({ transport: 'bedd', version: '1.26.60', logErrors: false,
-    respawn: false, bedd: { pid } });
+export async function attachRealClientObserver(pid, { WebSocket } = {}) {
+  // The follower updates coordinates from real client echoes, but also pumps
+  // player_auth_input even with physicsEnabled:false. Do not load the router
+  // that would turn those echo-derived packets back into look/input/button.
+  const bedboo = loadBedboo();
+  const { createSerializer } = createRequire(path.resolve(resolveBedbooPath()))('bedrock-protocol/src/transforms/serializer');
+  const serializer = createSerializer('1.26.60');
+  const bot = bedboo.createBot({ transport: 'bedd', version: '1.26.60', logErrors: false,
+    physicsEnabled: false, respawn: false, bedd: { pid, WebSocket, modules: ['follower'] } });
   let failure;
   const raw = bot._client;
   bot.on('error', (error) => { failure = error?.code ?? 'bot_error'; });
-  const close = () => raw.close(); // bot.quit() would also ask the real client to disconnect.
+  const close = () => raw.close(); // Close only the observer, not the real client's world.
   try {
+    const bedd = raw.bedd;
+    assert.ok(bedd?.rpc && typeof bedd.negotiate === 'function', 'bedboo exposes the BeDD observer transport');
+    // Install synchronously, before bedboo starts its sockets on inject_allowed.
+    // The default handshake probes gameplay ops, so negotiate only read-only
+    // ping/send metadata. The only non-probe outbound path is command_request.
+    bedd.negotiate = async () => {
+      const pong = await bedd.rpc.call('ping');
+      assert.equal(pong.protocol, 2);
+      assert.equal(pong.kind, 'client');
+      assert.equal(pong.pid, pid);
+      const send = await bedd.rpc.call('send');
+      assert.ok(send.allowAll === true || send.allow?.includes(77), 'BeDD must allow Bedrock command_request (77)');
+      bedd.caps.send = 'present';
+      return bedd.caps;
+    };
+    bedd.route = (name, params) => {
+      if (name !== 'command_request') return;
+      try {
+        const buf = serializer.createPacketBuffer({ name, params }).toString('base64');
+        void bedd.rpc.call('send', { buf }).catch(rejectCommand);
+      } catch (error) { rejectCommand(error); }
+      function rejectCommand(error) {
+        const pending = bot._bedrock?.commands?.pending;
+        const entry = pending?.get(params.origin.uuid);
+        if (!entry) return;
+        clearTimeout(entry.timer);
+        clearTimeout(entry.grace);
+        pending.delete(params.origin.uuid);
+        entry.reject(new Error(`BeDD command_request send failed (${error.code ?? 'encode_or_send_error'})`));
+      }
+    };
     await poll(() => {
       if (failure) throw new Error(`BeDD real client tap failed (${failure})`);
-      const replay = raw.bedd?.replayed;
+      const replay = bedd.replayed;
       if (replay?.complete === false) throw new Error('BeDD real client tap replay is incomplete');
-      return replay && raw.bedd?.caps.send === 'present';
+      return replay && bedd.caps.send === 'present';
     }, { label: 'bedboo tap replay and command_request capability', timeoutMs: 15000 });
     return { bot, close };
   } catch (error) {
@@ -255,6 +335,7 @@ export async function realClientCommand(observer, command) {
   const text = (output.output ?? []).map((entry) => typeof entry === 'string' ? entry
     : [entry.message_id, ...(entry.parameters ?? [])].filter(Boolean).join(' ')).join('\n');
   assert.ok(output.success_count > 0, `${command} as the real player: ${stripMcFormatting(text) || 'no output'}`);
+  return stripMcFormatting(text);
 }
 
 export async function waitForGameplay(client) {
@@ -262,13 +343,4 @@ export async function waitForGameplay(client) {
     const world = await client.world();
     return world.inLevel && world.player && world.mouseGrabbed && world;
   }, { label: 'real client local player with mouse captured', timeoutMs: 15000 });
-}
-
-export async function waitForRealUi(client, predicate, label) {
-  let last = 'no screen yet';
-  return poll(async () => {
-    const ui = await client.ui({ format: 'text' });
-    last = typeof ui.screen === 'string' ? ui.screen : 'unknown screen';
-    return typeof ui.view === 'string' && predicate(ui.view) && ui;
-  }, { label, timeoutMs: 10000, describe: () => `last screen: ${last}` });
 }

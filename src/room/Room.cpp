@@ -1,23 +1,33 @@
 #include "room/Room.h"
+#include "room/RoomManager.h"
 
 #include "armory/ArmoryManager.h"
-#include "armory/GunsmithSandbox.h"
 #include "armory/TaczNbtCodec.h"
 #include "core/Config.h"
 #include "core/Logger.h"
-#include "hud/HudService.h"
+#include "arena/PlayerStateReconciler.h"
 #include "integration/HologramLibFacade.h"
 #include "integration/TaczAdapter.h"
+#include "integration/TaczGateway.h"
 #include "mode/ObjectiveRules.h"
 #include "mode/SpawnVisibility.h"
 #include "mode/TeamDeathmatchMode.h"
-#include "storage/PlayerSnapshotStore.h"
+#include "bot/BotManager.h"
+#include "core/I18n.h"
+#include "economy/EconomyService.h"
+#include "items/FunctionalItems.h"
+#include "mc/deps/core/math/Vec2.h"
+#include "mc/deps/core/math/Vec3.h"
+#include "mc/world/level/dimension/DimensionType.h"
+#include "net/ServerNetGateway.h"
+#include "spectate/SpectateManager.h"
 #include "storage/SqliteDb.h"
-#include "ui/DeviceDetector.h"
-#include "ui/UiRouter.h"
 
 #include "mc/platform/UUID.h"
 #include "mc/legacy/ActorRuntimeID.h"
+#include "mc/network/MinecraftPackets.h"
+#include "mc/network/packet/SetTitlePacket.h"
+#include "mc/world/actor/player/AbilitiesIndex.h"
 #include "mc/world/actor/player/Inventory.h"
 #include "mc/world/actor/player/Player.h"
 #include "mc/world/attribute/AttributeInstance.h"
@@ -31,6 +41,7 @@
 #include <charconv>
 #include <cmath>
 #include <limits>
+#include <random>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -44,7 +55,7 @@ constexpr uint64_t kHudInterval = 10;
 constexpr uint64_t kCrossDimensionHudDelay = 20;
 constexpr uint64_t kJipDelay = 3 * kTicksPerSecond;
 constexpr uint64_t kRoundIntermission = 5 * kTicksPerSecond;
-constexpr int kObjectiveSlot = 8; // Equip only if empty; the command always works.
+std::function<void(Player&)> syncLoadoutPreview;
 
 bool isCombatTeam(TeamId team) noexcept { return team == TeamId::Red || team == TeamId::Blue; }
 
@@ -125,27 +136,43 @@ void savePreferredLoadout(SqliteDb* db, RoomPlayer const& rp, std::string const&
     if (!db->upsertPreference(record)) logger().warn("保存玩家 {} 的配装偏好失败: {}", rp.name, db->lastError());
 }
 
+void healAndFeed(Player& player) {
+    auto* attributes = const_cast<BaseAttributeMap*>(player.getAttributes().get());
+    (void)attributes->setCurrentValue(SharedAttributes::HEALTH(), static_cast<float>(player.getMaxHealth()));
+    (void)attributes->setCurrentValue(Player::HUNGER(), 20.0f);
+    (void)attributes->setCurrentValue(Player::SATURATION(), 20.0f);
+    (void)attributes->setCurrentValue(Player::EXHAUSTION(), 0.0f);
+}
+
+void closeNativeScreen(Player& player) {
+    (void)net::ServerNetGateway::getInstance().sendOpenScreen(player, net::ScreenKind::CloseAll);
+}
+
+void sendActionBar(Player& player, std::string message) {
+    auto packet = MinecraftPackets::createPacket(MinecraftPacketIds::SetTitle);
+    if (!packet) return;
+    auto& title = static_cast<SetTitlePacket&>(*packet);
+    title.mType = SetTitlePacketPayload::TitleType::Actionbar;
+    title.mTitleText = std::move(message);
+    player.sendNetworkPacket(title);
+}
+
+void setRespawnPhysics(Player& player, bool waiting) {
+    player.setPlayerGameType(GameType::Adventure);
+    SpectateManager::resetPlayerPhysics(player);
+    player.setAbility(AbilitiesIndex::Invulnerable, waiting);
+    player.setAbility(AbilitiesIndex::AttackPlayers, !waiting);
+    player.setAbility(AbilitiesIndex::AttackMobs, !waiting);
+    player.setAbility(AbilitiesIndex::Build, false);
+    player.setAbility(AbilitiesIndex::Mine, false);
+}
+
 void teleportWithinRoom(Player& player, RoomPlayer& rp, Location const& loc, uint64_t currentTick) {
-    auto const location = PlayerSnapshotStore::getPlayerLocation(player);
-    if (location.dimension != loc.dimension) {
-        HudService::getInstance().clearPlayerHud(player);
+    if (playerLocation(player).dimension != loc.dimension) {
         rp.pendingHudSync = true;
         rp.hudSyncAtTick = currentTick + kCrossDimensionHudDelay;
     }
-    PlayerSnapshotStore::teleportPlayer(player, loc);
-}
-
-void setToolbarItem(Player& player, int slot, char const* id, char const* name, char const* action) {
-    auto const item = TaczNbtCodec::createTaggedUtilityItem(
-        id, name, {"§7使用物品以执行操作"}, std::string(TaczNbtCodec::kActionTagKey), action
-    );
-    if (!item.isNull()) player.getInventory().setItem(slot, item);
-}
-
-std::string_view teamColor(TeamId team) noexcept {
-    if (team == TeamId::Red) return "§c";
-    if (team == TeamId::Blue) return "§9";
-    return "§7";
+    teleportPlayer(player, loc);
 }
 
 std::string_view reasonText(ModeEndReason reason) {
@@ -161,6 +188,21 @@ std::string_view reasonText(ModeEndReason reason) {
     case ModeEndReason::None:          break;
     }
     return "对局结束";
+}
+
+std::string_view endingReasonKey(ModeEndReason reason) {
+    switch (reason) {
+    case ModeEndReason::TargetScore:    return "combat.match.target_score";
+    case ModeEndReason::TimeExpired:    return "combat.match.time_expired";
+    case ModeEndReason::RoundWinTarget: return "combat.round.round_win_target";
+    case ModeEndReason::RoundTimeout:   return "combat.round.timeout";
+    case ModeEndReason::BombDetonated:  return "combat.bomb.detonated";
+    case ModeEndReason::BombDefused:    return "combat.bomb.defused";
+    case ModeEndReason::Elimination:   return "combat.round.elimination";
+    case ModeEndReason::TeamForfeit:
+    case ModeEndReason::None:          return {};
+    }
+    return {};
 }
 
 MatchOutcome matchOutcome(ModeRuleResult const& result) {
@@ -179,7 +221,7 @@ std::vector<ModeParticipant> objectiveRoster(
         if (auto* player = onlinePlayer(level, member)) {
             std::optional<Location> location;
             if (member.alive) {
-                auto const current = PlayerSnapshotStore::getPlayerLocation(*player);
+                auto const current = playerLocation(*player);
                 if (!bounds.enabled || bounds.contains(current)) location = current;
             }
             result.push_back({uuid, member.team, member.alive, location});
@@ -195,6 +237,34 @@ std::optional<ObjectiveZone> objectiveZone(RoomConfig const& cfg, PointRole role
 
 } // namespace
 
+bool isInActiveMatch(Room const* room) noexcept {
+    return room && (room->state() == RoomState::Countdown || room->state() == RoomState::InGame
+        || room->state() == RoomState::Ending);
+}
+
+void setRoomLoadoutPreviewSync(std::function<void(Player&)> callback) {
+    syncLoadoutPreview = std::move(callback);
+}
+
+Location playerLocation(Player const& player) {
+    auto const  pos = player.getFeetPos();
+    auto const& rot = player.getRotation();
+    return {static_cast<int>(player.getDimensionId()), pos.x, pos.y, pos.z, rot.y, rot.x};
+}
+
+void teleportPlayer(Player& player, Location const& loc) {
+    player.setFallDistance(0.0f);
+    player.teleport(Vec3{loc.x, loc.y, loc.z}, DimensionType{loc.dimension}, Vec2{loc.pitch, loc.yaw});
+}
+
+void returnToLobby(Player& player) {
+    RoomManager::getInstance().beforeInventoryReset(player);
+    closeNativeScreen(player);
+    (void)net::ServerNetGateway::getInstance().sendHudMatchState(player, net::HudMatchStatePacket{});
+    (void)net::ServerNetGateway::getInstance().sendScoreboard(player, net::ScoreboardSnapshotPacket{});
+    PlayerStateReconciler::resetPlayerToLobby(player, ConfigManager::getInstance().get().globalLobby.spawn);
+    equipLobbyHotbar(player, player.isOperator());
+}
 struct Room::ModeState {
     explicit ModeState(GameModeType mode) {
         switch (mode) {
@@ -229,6 +299,229 @@ Room::Room(RoomConfig config, SqliteDb* db)
 
 Room::~Room() = default;
 
+size_t Room::humanCount() const noexcept {
+    return std::ranges::count_if(mPlayers, [](auto const& entry) { return !entry.second.isBot; });
+}
+
+size_t Room::minimumHumans() const noexcept {
+    return intendedBots() ? 1 : 2;
+}
+
+size_t Room::intendedBots() const noexcept {
+    return mHostConfig.botsEnabled
+        ? static_cast<size_t>(std::clamp(mHostConfig.botTargetCount, 0, std::max(0, mConfig.maxPlayers - 1))) : 0;
+}
+
+bool Room::isRanked() const noexcept {
+    if (mState == RoomState::InGame || mState == RoomState::Ending) return mRankedMatch && !mHostConfig.isPrivate;
+    return !mHostConfig.isPrivate && humanCount() >= 2;
+}
+
+net::HostConfigDto Room::hostConfig() const {
+    auto snapshot = mHostConfig;
+    snapshot.roomState = toString(mState); // Never echo a state supplied in UpdateHostConfig.
+    return snapshot;
+}
+
+bool Room::canRespawnControl(RoomPlayer const* member) const noexcept {
+    return canUseManualRespawn(mState, mConfig.mode, member);
+}
+
+void Room::configureDynamic(std::string templateId, std::string hostUuid, std::string hostName, net::HostConfigDto config) {
+    mTemplateId = std::move(templateId);
+    mHostUuid = std::move(hostUuid);
+    mHostName = std::move(hostName);
+    mHostConfig = std::move(config);
+}
+
+void Room::updateHostConfig(net::HostConfigDto config, Level& level, uint64_t tick) {
+    auto const mode = parseGameMode(config.mode).value_or(mConfig.mode);
+    if (isWaitingState(mState) && mode != mConfig.mode) {
+        mConfig.mode = mode;
+        mMode = std::make_unique<ModeState>(mode);
+        for (auto& [uuid, member] : mPlayers) {
+            member.team = TeamId::None;
+            member.ready = false;
+            if (auto* online = onlinePlayer(level, member)) giveWaitingToolbar(*online, member);
+        }
+    }
+    mConfig.rules.allowExplosionDestroy = config.templateAllowsExplode && config.allowExplosionDestroy;
+    mConfig.rules.allowGlassBreak = config.templateAllowsGlass && config.allowGlassBreak;
+    mConfig.rules.friendlyFire = config.friendlyFire;
+    mConfig.rules.targetScore = config.targetScore;
+    mConfig.rules.matchDurationSec = config.matchTimeSec;
+    mHostConfig = std::move(config);
+    if (mState == RoomState::Waiting && humanCount() >= minimumHumans()) {
+        enterPreparing(level, tick);
+    } else if (mState == RoomState::Preparing && humanCount() < minimumHumans()) {
+        mState = RoomState::Waiting;
+        mStateEnteredTick = tick;
+        mWaitTimeoutRemainingTicks = 0;
+        mLastAnnouncedCountdownSec = -1;
+        syncRoomSnapshots(level, true);
+    }
+    syncRoster(level);
+    refreshAllHuds(level, tick);
+}
+
+nlohmann::json Room::waitingSnapshot(std::string const& uuid) const {
+    std::vector<net::WaitingMemberDto> members;
+    auto& gateway = net::ServerNetGateway::getInstance();
+    auto& armory = ArmoryManager::getInstance();
+    auto const teamName = [](TeamId team) { return team == TeamId::None ? "unassigned" : toString(team); };
+    for (auto const& [id, member] : mPlayers) {
+        members.push_back({id, member.name, std::string(teamName(member.team)),
+            armory.getLoadoutDisplayName(id, member.activeLoadoutRef), member.ready, isHost(id), member.isBot,
+            member.isBot ? 0 : gateway.getPlayerPingMs(id)});
+    }
+    std::sort(members.begin(), members.end(), [](auto const& a, auto const& b) { return a.uuid < b.uuid; });
+    auto const* member = findPlayer(uuid);
+    bool const canRespawn = canRespawnControl(member);
+    auto const* loadout = member ? &(member->pendingRespawnLoadout.empty()
+        ? member->activeLoadoutRef : member->pendingRespawnLoadout) : nullptr;
+    return {{"roomId", mConfig.id}, {"roomCode", mHostConfig.roomCode}, {"roomName", mConfig.displayName},
+            {"roomState", toString(mState)}, {"alive", member && member->alive},
+            {"canRespawnControl", canRespawn}, {"respawnReady", canRespawn && mLastTick >= member->respawnAtTick},
+            {"respawnCooldownSec", canRespawn ? respawnCooldownSeconds(member->respawnAtTick, mLastTick) : 0},
+            {"mode", toModeCode(mConfig.mode)}, {"members", members}, {"isHost", isHost(uuid)},
+            {"maxPlayers", mConfig.maxPlayers},
+            {"team", teamName(member ? member->team : TeamId::Spectator)},
+            {"loadoutSlot", loadout ? customSlot(*loadout).value_or(0) : 0},
+            {"ready", member && member->ready},
+            {"redScore", getRedScore()}, {"blueScore", getBlueScore()},
+            {"loadoutRef", loadout ? *loadout : std::string{}},
+            {"loadoutName", loadout ? armory.getLoadoutDisplayName(uuid, *loadout) : std::string{}}};
+}
+
+void Room::syncRoomSnapshots(Level& level, bool includeHostConfig) const {
+    auto& gateway = net::ServerNetGateway::getInstance();
+    for (auto const& [uuid, member] : mPlayers) {
+        if (member.isBot) continue;
+        if (auto* player = onlinePlayer(level, member)) {
+            (void)gateway.sendRoomState(*player, net::RoomSyncKind::WaitingSnapshot, waitingSnapshot(uuid));
+            // The full host config contains the room password; only the host may see it.
+            if (includeHostConfig && isHost(uuid)) {
+                (void)gateway.sendRoomState(*player, net::RoomSyncKind::HostConfigSnapshot, hostConfig());
+            }
+        }
+    }
+}
+
+std::vector<Player*> Room::liveCombatants(Level& level) const {
+    std::vector<Player*> players;
+    for (auto const& [uuid, member] : mPlayers) {
+        if (canPlayerFight(member)) if (auto* player = onlinePlayer(level, member)) players.push_back(player);
+    }
+    return players;
+}
+
+void Room::syncRoster(Level& level) {
+    auto const live = liveCombatants(level);
+    SpectateManager::getInstance().onRoomRosterChanged(level, mConfig.id, live);
+    std::vector<BotHumanCombatant> humans;
+    for (auto* player : live) {
+        auto const* member = findPlayer(player->getUuid().asString());
+        if (member && !member->isBot) humans.push_back({player, member->team});
+    }
+    BotManager::getInstance().onRoomRosterChanged(mConfig.id, humanCount(), humans, combatEpoch() != 0);
+}
+
+bool Room::addSpectator(Player& player, uint64_t tick, std::string& error) {
+    auto const uuid = player.getUuid().asString();
+    if (mHostConfig.isPrivate || mState != RoomState::InGame || !mConfig.gatherPoint || hasOccupant(uuid)) {
+        error = i18n::tr("room.join_locked");
+        return false;
+    }
+    auto const& gather = *mConfig.gatherPoint;
+    if (!SpectateManager::getInstance().enterSpectate(player, mConfig.id, gather,
+            ConfigManager::getInstance().get().globalLobby.spawn, liveCombatants(player.getLevel()), mConfig.bounds)) {
+        error = i18n::tr("cmd.error.failed");
+        return false;
+    }
+    mSpectators.emplace(uuid, player.getRealName());
+    closeNativeScreen(player);
+    RoomManager::getInstance().beforeInventoryReset(player);
+    // Clear the lobby hotbar before distributing the spectator's utility items.
+    player.getInventory().clearInventory(-1);
+    equipInGameUtilitySlots(player, false);
+    RoomPlayer viewer;
+    viewer.uuid = uuid;
+    viewer.team = TeamId::Spectator;
+    refreshPlayerHud(player, viewer, tick);
+    return true;
+}
+
+void Room::removeSpectator(Player& player, bool returnLobby) {
+    if (!mSpectators.erase(player.getUuid().asString())) return;
+    SpectateManager::getInstance().leaveSpectate(player);
+    if (returnLobby) returnToLobby(player);
+}
+
+void Room::spawnConfiguredBots(Level&, uint64_t tick) {
+    auto const capacity = static_cast<size_t>(std::max(0, mConfig.maxPlayers));
+    auto count = std::min(intendedBots(), capacity - std::min(capacity, humanCount()));
+    if (!count) return;
+    auto& armory = ArmoryManager::getInstance();
+    std::vector<std::string> guns;
+    for (auto const& kit : armory.getEnabledKits()) for (auto const& item : kit.items) {
+        auto const row = armory.findItem(item.armoryItemId);
+        if (row && row->enabled && (row->category == ArmoryCategory::Primary || row->category == ArmoryCategory::Secondary)
+            && !TaczGateway::resolveGunAmmoId(row->taczEntityId).empty()) {
+            guns.push_back(row->taczEntityId);
+        } else if (auto stack = TaczNbtCodec::decodeItemStack(item.rawItemNbtB64)) {
+            auto const meta = TaczNbtCodec::extractGunMeta(*stack);
+            if (meta && !TaczGateway::resolveGunAmmoId(meta->gunId).empty()) guns.push_back(meta->gunId);
+        }
+    }
+    if (guns.empty()) {
+        for (auto const& row : armory.getAllItems()) {
+            if (row.enabled && !row.taczEntityId.empty()
+                && (row.category == ArmoryCategory::Primary || row.category == ArmoryCategory::Secondary)
+                && !TaczGateway::resolveGunAmmoId(row.taczEntityId).empty()) guns.push_back(row.taczEntityId);
+        }
+    }
+    if (guns.empty()) return;
+    std::vector<BotSpawnSpec> specs;
+    int red = countTeam(TeamId::Red);
+    int blue = countTeam(TeamId::Blue);
+    std::mt19937 rng(std::random_device{}());
+    std::uniform_int_distribution<size_t> choose(0, guns.size() - 1);
+    while (count--) {
+        auto team = TeamId::None;
+        if (isTeamMode(mConfig.mode)) {
+            team = red <= blue ? TeamId::Red : TeamId::Blue;
+            if (team == TeamId::Red) ++red;
+            else ++blue;
+        }
+        auto const& points = mConfig.getRolePoints(team == TeamId::Red ? PointRole::RedSpawn :
+            team == TeamId::Blue ? PointRole::BlueSpawn : PointRole::NeutralSpawn);
+        if (points.empty()) continue;
+        BotSpawnSpec spec;
+        spec.team = team;
+        spec.difficulty = static_cast<BotDifficulty>(mHostConfig.botDifficulty);
+        spec.spawn = points[specs.size() % points.size()];
+        spec.patrolPoints = points;
+        spec.gunId = guns[choose(rng)];
+        specs.push_back(std::move(spec));
+    }
+    for (auto const& bot : BotManager::getInstance().spawnBotsForRoom(mConfig.id, specs)) {
+        RoomPlayer member;
+        member.uuid = bot.uuid;
+        member.name = bot.name;
+        member.team = bot.team;
+        member.ready = true;
+        member.isBot = true;
+        member.lastActiveTick = tick;
+        member.membershipGeneration = ++mMembershipGeneration;
+        mPlayers.emplace(member.uuid, std::move(member));
+    }
+}
+
+void Room::despawnBots() {
+    std::erase_if(mPlayers, [](auto const& entry) { return entry.second.isBot; });
+    BotManager::getInstance().despawnRoomBots(mConfig.id);
+}
+
 bool Room::isEligibleParticipant(TeamId team) const noexcept {
     return isTeamMode(mConfig.mode) ? isCombatTeam(team) : team == TeamId::None;
 }
@@ -243,7 +536,7 @@ bool Room::areOpponents(RoomPlayer const& a, RoomPlayer const& b) const noexcept
 }
 
 bool Room::canPlayerFight(RoomPlayer const& participant) const noexcept {
-    if (mState != RoomState::InGame || !participant.alive || participant.inGunsmithSandbox
+    if (mState != RoomState::InGame || !participant.alive
         || !isEligibleParticipant(participant.team)) return false;
     auto const* search = std::get_if<SearchAndDestroyRules>(&mMode->rules);
     return !search || (mMode->roundCombatEpoch && search->canParticipate(participant.uuid));
@@ -293,7 +586,7 @@ bool Room::canJoin(uint64_t currentTick, std::string& outReason) const {
     else if (mState == RoomState::Unconfigured || !mConfig.gatherPoint) outReason = "房间尚未完成配置";
     else if (!ConfigManager::getInstance().get().globalLobby.configured) outReason = "服务器尚未设置全局大厅";
     else if (std::holds_alternative<std::monostate>(mMode->rules)) outReason = "未知的游戏模式";
-    else if (mConfig.maxPlayers <= 0 || mPlayers.size() >= static_cast<size_t>(mConfig.maxPlayers)) outReason = "房间已满";
+    else if (mConfig.maxPlayers <= 0 || humanCount() >= static_cast<size_t>(mConfig.maxPlayers)) outReason = i18n::tr("room.full");
     else if (mState == RoomState::InGame) {
         auto const* search = std::get_if<SearchAndDestroyRules>(&mMode->rules);
         if (!mConfig.rules.allowJoinInProgress) outReason = "本房间不允许中途加入";
@@ -317,11 +610,6 @@ bool Room::addPlayer(Player& player, uint64_t currentTick, std::string& outError
     }
     if (!canJoin(currentTick, outError)) return false;
 
-    auto& snapshots = PlayerSnapshotStore::getInstance();
-    if (snapshots.hasActiveSnapshot(uuid)) {
-        outError = "存在未恢复的背包快照，请先退出其他游戏会话或重新登录";
-        return false;
-    }
 
     RoomPlayer rp{};
     rp.uuid = uuid;
@@ -335,7 +623,14 @@ bool Room::addPlayer(Player& player, uint64_t currentTick, std::string& outError
     }
     bool const joiningMatch = mState == RoomState::InGame;
     if (joiningMatch) {
-        if (isTeamMode(mConfig.mode)) rp.team = pickBalancedTeam();
+        if (isTeamMode(mConfig.mode)) {
+            rp.team = pickBalancedTeam();
+            if (rp.team == TeamId::None) {
+                // An occupied Bot seat may be replaced; the manager retires it only after admission succeeds.
+                auto const bot = std::ranges::find_if(mPlayers, [](auto const& entry) { return entry.second.isBot; });
+                if (bot != mPlayers.end()) rp.team = bot->second.team;
+            }
+        }
         if (rp.activeLoadoutRef.empty()) rp.activeLoadoutRef = defaultLoadout();
         if (!isEligibleParticipant(rp.team) || rp.activeLoadoutRef.empty()) {
             outError = "当前没有可补位的队伍或可用配装";
@@ -344,40 +639,43 @@ bool Room::addPlayer(Player& player, uint64_t currentTick, std::string& outError
         rp.respawnAtTick = currentTick + kJipDelay;
     }
 
-    if (!snapshots.captureAndSave(player, "room", mConfig.id, outError)) return false;
     if (joiningMatch) {
         if (auto old = mDepartedPlayers.find(uuid); old != mDepartedPlayers.end()) {
             rp.stats = old->second.stats;
             rp.stats.streak = 0;
+            rp.rewardKills = old->second.rewardKills;
+            rp.rewardHeadshots = old->second.rewardHeadshots;
             mDepartedPlayers.erase(old);
         }
     }
     rp.membershipGeneration = ++mMembershipGeneration;
+    RoomManager::getInstance().beforeInventoryReset(player);
     auto& joined = mPlayers.emplace(uuid, std::move(rp)).first->second;
-    UiRouter::getInstance().closeAllUi(player);
-    PlayerSnapshotStore::clearPlayerInventory(player);
-    player.setPlayerGameType(GameType::Adventure);
-    PlayerSnapshotStore::healAndFeed(player);
-    teleportWithinRoom(player, joined, *mConfig.gatherPoint, currentTick);
+    mLastTick = currentTick;
+    closeNativeScreen(player);
+    PlayerStateReconciler::clearPlayerInventoryAndEffects(player);
+    healAndFeed(player);
 
     if (joiningMatch) {
-        equipRespawnSwitchToolbar(player);
-        if (hasRequiredTeams() && (isTeamMode(mConfig.mode) || mPlayers.size() >= 2)) mEmptyTeamSinceTick = 0;
+        stageRespawnPlayer(player, joined, currentTick);
         if (mConfig.mode == GameModeType::SearchAndDestroy) {
+            if (syncLoadoutPreview) syncLoadoutPreview(player);
             mMode->roundIntermissionUntil = std::max(mMode->roundIntermissionUntil, joined.respawnAtTick);
-            player.sendMessage("§e[GameMOD] §f已补位至" + std::string(toDisplayName(joined.team)) + "，下回合入场。");
-        } else if (isTeamMode(mConfig.mode)) {
-            player.sendMessage("§e[GameMOD] §f已补位至" + std::string(toDisplayName(joined.team)) + "，3 秒后入场。");
-        } else {
-            player.sendMessage("§e[GameMOD] §f已补位至个人死斗，3 秒后入场。");
+            player.sendMessage(i18n::trfLocale("room.join_in_progress_next_round", i18n::playerLocale(player),
+                toDisplayName(joined.team)));
         }
     } else {
+        player.setPlayerGameType(GameType::Adventure);
+        teleportWithinRoom(player, joined, *mConfig.gatherPoint, currentTick);
+        if (joined.activeLoadoutRef.empty()) joined.activeLoadoutRef = defaultLoadout();
         giveWaitingToolbar(player, joined);
-        if (mState == RoomState::Waiting && playerCount() >= static_cast<size_t>(mConfig.minPlayers)) {
-            enterPreparing(currentTick);
+        // Both joinValidated and completeBuild use this admission path before sending WaitingHub.
+        if (syncLoadoutPreview) syncLoadoutPreview(player);
+        if (mState == RoomState::Waiting && humanCount() >= minimumHumans()) {
+            enterPreparing(player.getLevel(), currentTick);
         }
     }
-    refreshPlayerHud(player, joined, currentTick);
+    refreshAllHuds(player.getLevel(), currentTick);
     return true;
 }
 
@@ -385,7 +683,7 @@ bool Room::removePlayer(
     std::string const& uuid,
     Player* online,
     Level* level,
-    bool restoreSnapshotAndReturnLobby,
+    bool returnLobby,
     uint64_t currentTick,
     std::string& outError
 ) {
@@ -396,84 +694,123 @@ bool Room::removePlayer(
         return false;
     }
     auto const& rp = it->second;
-    if (!online && level && restoreSnapshotAndReturnLobby) online = onlinePlayer(*level, rp);
+    if (!online && level && returnLobby) online = onlinePlayer(*level, rp);
     if (online && online->getUuid().asString() != rp.uuid) online = nullptr;
 
-    auto& sandbox = GunsmithSandbox::getInstance();
-    if (sandbox.isInSandbox(uuid) && !sandbox.forceAbortByUuid(uuid, online, &outError)) {
-        // An online cleanup failure keeps the durable original snapshot. The sandbox's
-        // closing state still blocks item movement; stop waiting/match membership and
-        // leave restoration to retry/rejoin, not to a competing restoration path.
-        logger().error("房间 {} 玩家 {} 改枪沙盒回收失败: {}", mConfig.id, rp.name, outError);
-        if (online) online->sendMessage("§c[GameMOD] 改枪沙盒回收未完成，请重新登录以恢复背包。");
-        restoreSnapshotAndReturnLobby = false;
+    if (online) {
+        TaczGateway::cancelReload(*online);
+        SpectateManager::getInstance().leaveSpectate(*online);
+        if (returnLobby && !rp.isBot) returnToLobby(*online);
     }
-    if (online) UiRouter::getInstance().closeAllUi(*online);
-    else UiRouter::getInstance().closeAllUiByName(rp.name, rp.uuid);
-    HologramLibFacade::getInstance().cleanupPlayer(online ? online->getRealName() : rp.name);
-
-    if (online && restoreSnapshotAndReturnLobby) {
-        // A failed restore must not leave arena equipment in a player's possession. The ACTIVE
-        // snapshot is kept for recovery, even if failure occurred after restoring the inventory.
-        PlayerSnapshotStore::clearPlayerInventory(*online);
-        if (!PlayerSnapshotStore::getInstance().restoreSnapshot(
-                *online, true, ConfigManager::getInstance().get().globalLobby, outError
-            )) {
-            logger().error("房间 {} 退出玩家 {} 的快照恢复失败: {}", mConfig.id, rp.name, outError);
-            online->sendMessage("§c[GameMOD] 背包快照恢复失败，请重新登录以重试。");
-        }
-    }
-    if (mState == RoomState::InGame && mConfig.mode == GameModeType::FreeForAll) {
-        RoomPlayer departed;
-        departed.uuid = rp.uuid;
-        departed.name = rp.name;
-        departed.stats = rp.stats;
-        mDepartedPlayers.insert_or_assign(uuid, std::move(departed));
+    HologramLibFacade::getInstance().cleanupPlayer(rp.name);
+    if (mState == RoomState::InGame && !rp.isBot) {
+        mDepartedPlayers.insert_or_assign(uuid, rp);
     }
     mPlayers.erase(it);
+    if (isHost(uuid)) {
+        mHostUuid.clear();
+        mHostName.clear();
+        for (auto const& [otherUuid, other] : mPlayers) {
+            if (other.isBot || (!mHostUuid.empty() && otherUuid >= mHostUuid)) continue;
+            mHostUuid = otherUuid;
+            mHostName = other.name;
+        }
+        if (level && isWaitingState(mState)) {
+            if (auto* host = findPlayer(mHostUuid)) {
+                if (auto* player = onlinePlayer(*level, *host)) giveWaitingToolbar(*player, *host);
+            }
+        }
+    }
+    if (level && mState == RoomState::InGame) {
+        // The manager may close a room as soon as the last human leaves; settle before returning.
+        checkDepartureOutcome(*level, currentTick);
+        if (mState == RoomState::Ending) return true;
+    }
+    if (level) syncRoster(*level);
+    auto const previousState = mState;
 
     if ((isWaitingState(mState) || mState == RoomState::Countdown)
-        && playerCount() < static_cast<size_t>(std::max(2, mConfig.minPlayers))) {
+        && humanCount() < minimumHumans()) {
         mState = RoomState::Waiting;
         mStateEnteredTick = currentTick;
         mWaitTimeoutRemainingTicks = 0;
         mCountdownRemainingTicks = 0;
         mLastAnnouncedCountdownSec = -1;
         if (level) refreshAllHuds(*level, currentTick);
-    } else if (mState == RoomState::Countdown && !hasRequiredTeams()) {
+    } else if (mState == RoomState::Countdown && !hasRequiredTeams() && !intendedBots()) {
         mState = RoomState::Preparing;
         mStateEnteredTick = currentTick; // resume the existing timeout budget
         mCountdownRemainingTicks = 0;
         mLastAnnouncedCountdownSec = -1;
         if (level) refreshAllHuds(*level, currentTick);
-    } else if (mState == RoomState::InGame && !hasRequiredTeams() && mEmptyTeamSinceTick == 0) {
-        mEmptyTeamSinceTick = currentTick;
     }
+    if (level && previousState != mState) syncRoomSnapshots(*level, true);
     // Membership is removed even if recovery must complete at the next login.
     return true;
 }
 
 void Room::giveWaitingToolbar(Player& player, RoomPlayer const& rp) const {
-    setToolbarItem(player, 0, "minecraft:compass", "§e游戏房间菜单", "room_waiting_hub");
-    if (isTeamMode(mConfig.mode)) setToolbarItem(player, 1, "minecraft:blue_dye", "§b选择队伍", "room_team_select");
-    setToolbarItem(player, 2, "minecraft:anvil", "§b选择配装", "room_loadout");
-    setToolbarItem(
-        player, 7, rp.ready ? "minecraft:gray_dye" : "minecraft:emerald",
-        rp.ready ? "§7取消准备" : "§a准备", "room_toggle_ready"
-    );
-    setToolbarItem(player, 8, "minecraft:barrier", "§c退出房间", "room_quit");
-    player.refreshInventory();
+    equipWaitingHotbar(player, isHost(rp.uuid), rp.ready);
 }
 
 void Room::equipRespawnSwitchToolbar(Player& player) const {
-    setToolbarItem(player, 0, "minecraft:compass", "§e切换下次复活配装", "room_respawn_switch");
-    player.refreshInventory();
+    equipRespawnWaitingHotbar(player, isHost(player.getUuid().asString()));
+}
+
+void Room::stageRespawnPlayer(Player& player, RoomPlayer& rp, uint64_t currentTick) {
+    SpectateManager::getInstance().leaveSpectate(player);
+    setRespawnPhysics(player, true);
+    if (mConfig.gatherPoint) teleportWithinRoom(player, rp, *mConfig.gatherPoint, currentTick);
+    equipRespawnSwitchToolbar(player);
+    if (canRespawnControl(&rp)) updateRespawnHud(player, rp, respawnCooldownSeconds(rp.respawnAtTick, currentTick), true);
+}
+
+void Room::updateRespawnHud(Player& player, RoomPlayer& rp, int cooldownSec, bool showScreen) {
+    rp.lastRespawnCooldownSec = cooldownSec;
+    auto& gateway = net::ServerNetGateway::getInstance();
+    auto const snapshot = waitingSnapshot(rp.uuid);
+    (void)gateway.sendRoomState(player, net::RoomSyncKind::WaitingSnapshot, snapshot);
+    if (showScreen) {
+        if (syncLoadoutPreview) syncLoadoutPreview(player);
+        (void)gateway.sendOpenScreen(player, net::ScreenKind::WaitingHub, snapshot);
+    }
+    auto const locale = i18n::playerLocale(player);
+    sendActionBar(player, cooldownSec > 0 ? i18n::trfLocale("room.respawn.cooldown", locale, cooldownSec)
+                                        : i18n::tr("room.respawn.ready", locale));
+}
+
+bool Room::requestManualRespawn(Player& player, uint64_t currentTick, std::string& outError) {
+    mLastTick = currentTick;
+    outError.clear();
+    auto* rp = findPlayer(player.getUuid().asString());
+    auto const locale = i18n::playerLocale(player);
+    if (!canRespawnControl(rp)) {
+        outError = i18n::tr("room.respawn.unavailable", locale);
+        return false;
+    }
+    if (currentTick < rp->respawnAtTick) {
+        outError = i18n::trfLocale("room.respawn.cooldown", locale, respawnCooldownSeconds(rp->respawnAtTick, currentTick));
+        return false;
+    }
+    auto& level = player.getLevel();
+    spawnPlayerIntoMatch(level, player, *rp, currentTick);
+    if (!rp->alive) {
+        // A removed loadout or unavailable spawn must not strand the player without a retry UI.
+        stageRespawnPlayer(player, *rp, currentTick);
+        outError = i18n::tr("room.respawn.failed", locale);
+        return false;
+    }
+    sendActionBar(player, {});
+    syncRoster(level);
+    syncRoomSnapshots(level);
+    refreshAllHuds(level, currentTick);
+    return true;
 }
 
 bool Room::selectTeam(Player& player, TeamId team, uint64_t currentTick, std::string& outError) {
     outError.clear();
     auto* rp = findPlayer(player.getUuid().asString());
-    if (!rp || !isWaitingState(mState) || rp->inGunsmithSandbox) {
+    if (!rp || !isWaitingState(mState)) {
         outError = "只能在房间等待区选择队伍";
         return false;
     }
@@ -510,7 +847,7 @@ bool Room::selectTeam(Player& player, TeamId team, uint64_t currentTick, std::st
 bool Room::selectLoadout(Player& player, std::string const& loadoutRef, bool forRespawnSwitch, std::string& outError) {
     outError.clear();
     auto* rp = findPlayer(player.getUuid().asString());
-    if (!rp || rp->inGunsmithSandbox) {
+    if (!rp) {
         outError = "当前无法选择配装";
         return false;
     }
@@ -530,7 +867,7 @@ bool Room::selectLoadout(Player& player, std::string const& loadoutRef, bool for
         rp->activeLoadoutRef = loadoutRef;
         rp->ready = false;
         giveWaitingToolbar(player, *rp);
-        UiRouter::getInstance().updateWaitingHubReadySlot(player, false, countReady(), static_cast<int>(playerCount()));
+        refreshAllHuds(player.getLevel(), mLastHudRefreshTick);
     }
     savePreferredLoadout(mDb, *rp, loadoutRef);
     return true;
@@ -540,7 +877,7 @@ bool Room::toggleReady(Player& player, uint64_t currentTick, std::string& outErr
     outError.clear();
     auto* rp = findPlayer(player.getUuid().asString());
     bool const cancelCountdown = mState == RoomState::Countdown && !mCountdownTriggeredByTimeout && rp && rp->ready;
-    if (!rp || rp->inGunsmithSandbox || (!isWaitingState(mState) && !cancelCountdown)) {
+    if (!rp || (!isWaitingState(mState) && !cancelCountdown)) {
         outError = "当前无法切换准备状态";
         return false;
     }
@@ -557,10 +894,10 @@ bool Room::toggleReady(Player& player, uint64_t currentTick, std::string& outErr
         mStateEnteredTick = currentTick;
         mCountdownRemainingTicks = 0;
         mLastAnnouncedCountdownSec = -1;
-        broadcastMessage(level, "§e[GameMOD] 有玩家取消准备，已返回准备阶段。");
+        broadcastMessage(level, "§e[基岩行动] 有玩家取消准备，已返回准备阶段。");
+        syncRoomSnapshots(level, true);
     }
     giveWaitingToolbar(player, *rp);
-    UiRouter::getInstance().updateWaitingHubReadySlot(player, rp->ready, countReady(), static_cast<int>(playerCount()));
     if (mState == RoomState::Preparing && allReadyAndBalanced()) enterCountdown(level, currentTick, false);
     else refreshAllHuds(level, currentTick);
     return true;
@@ -577,16 +914,16 @@ TeamId Room::pickBalancedTeam() const noexcept {
 }
 
 bool Room::allReadyAndBalanced() const noexcept {
-    if (playerCount() < static_cast<size_t>(std::max(2, mConfig.minPlayers)) || !hasRequiredTeams()) return false;
-    if (isTeamMode(mConfig.mode) && mConfig.rules.enforceTeamBalance
+    if (humanCount() < minimumHumans() || (!hasRequiredTeams() && !intendedBots())) return false;
+    if (!intendedBots() && isTeamMode(mConfig.mode) && mConfig.rules.enforceTeamBalance
         && std::abs(countTeam(TeamId::Red) - countTeam(TeamId::Blue)) > 1) return false;
     return std::all_of(mPlayers.begin(), mPlayers.end(), [this](auto const& entry) {
         auto const& rp = entry.second;
-        return isEligibleParticipant(rp.team) && !rp.inGunsmithSandbox && !rp.activeLoadoutRef.empty() && rp.ready;
+        return isEligibleParticipant(rp.team) && !rp.activeLoadoutRef.empty() && rp.ready;
     });
 }
 
-bool Room::autoAssignUnreadyPlayers(Level& level) {
+bool Room::autoAssignUnreadyPlayers() {
     auto const fallback = defaultLoadout();
     if (fallback.empty()) return false;
     std::vector<RoomPlayer*> ordered;
@@ -597,25 +934,7 @@ bool Room::autoAssignUnreadyPlayers(Level& level) {
         return a->uuid < b->uuid;
     });
 
-    auto& sandbox = GunsmithSandbox::getInstance();
     for (auto* rp : ordered) {
-        auto* player = onlinePlayer(level, *rp);
-        if (rp->inGunsmithSandbox || sandbox.isInSandbox(rp->uuid)) {
-            std::string error;
-            if (!sandbox.forceAbortByUuid(rp->uuid, player, &error)) {
-                if (!rp->forcedByTimeout) {
-                    logger().warn("房间 {} 玩家 {} 改枪沙盒回收失败，暂缓开局: {}", mConfig.id, rp->name, error);
-                    if (player) player->sendMessage("§c[GameMOD] 改枪沙盒回收失败，请重新登录再加入。");
-                    rp->forcedByTimeout = true;
-                }
-                return false;
-            }
-            rp->inGunsmithSandbox = false;
-            if (player) {
-                player->sendMessage("§e[GameMOD] 开局准备已结束，未保存的改枪改动已丢弃。");
-                giveWaitingToolbar(*player, *rp);
-            }
-        }
         if (!isEligibleParticipant(rp->team)) {
             rp->team = isTeamMode(mConfig.mode) ? pickBalancedTeam() : TeamId::None;
             rp->forcedByTimeout = true;
@@ -626,7 +945,7 @@ bool Room::autoAssignUnreadyPlayers(Level& level) {
         }
     }
 
-    if (!isTeamMode(mConfig.mode)) return true;
+    if (!isTeamMode(mConfig.mode) || intendedBots()) return true;
     // Departures can leave all remaining players in one team. Move unready players first.
     int red = countTeam(TeamId::Red);
     int blue = countTeam(TeamId::Blue);
@@ -648,29 +967,29 @@ bool Room::autoAssignUnreadyPlayers(Level& level) {
     return true;
 }
 
-void Room::enterPreparing(uint64_t currentTick) {
+void Room::enterPreparing(Level& level, uint64_t currentTick) {
     mState = RoomState::Preparing;
     mStateEnteredTick = currentTick;
     mWaitTimeoutRemainingTicks = toTicks(mConfig.waitTimeoutSec);
     mLastAnnouncedCountdownSec = -1;
+    syncRoomSnapshots(level, true);
 }
 
 void Room::enterCountdown(Level& level, uint64_t currentTick, bool triggeredByTimeout) {
-    if (mState != RoomState::Preparing || playerCount() < static_cast<size_t>(std::max(2, mConfig.minPlayers))) return;
+    if (mState != RoomState::Preparing || humanCount() < minimumHumans()) return;
     if (defaultLoadout().empty()) {
         if (mLastAnnouncedCountdownSec != -2) {
-            broadcastMessage(level, "§c[GameMOD] 没有可用的默认预设套装，无法开局。请联系管理员。");
+            broadcastMessage(level, "§c[基岩行动] 没有可用的默认预设套装，无法开局。请联系管理员。");
             logger().warn("房间 {} 无法开局：没有可用的默认预设套装", mConfig.id);
             mLastAnnouncedCountdownSec = -2;
         }
         return;
     }
-    if (triggeredByTimeout && !autoAssignUnreadyPlayers(level)) return;
+    if (triggeredByTimeout && !autoAssignUnreadyPlayers()) return;
     for (auto const& [uuid, rp] : mPlayers) {
-        if (!onlinePlayer(level, rp) || !isEligibleParticipant(rp.team) || rp.inGunsmithSandbox
-            || GunsmithSandbox::getInstance().isInSandbox(uuid) || !usableLoadout(uuid, rp.activeLoadoutRef)) return;
+        if (!onlinePlayer(level, rp) || !isEligibleParticipant(rp.team) || !usableLoadout(uuid, rp.activeLoadoutRef)) return;
     }
-    if (!hasRequiredTeams()) return;
+    if (!hasRequiredTeams() && !intendedBots()) return;
 
     mWaitTimeoutRemainingTicks = remaining(mWaitTimeoutRemainingTicks, currentTick, mStateEnteredTick);
     mState = RoomState::Countdown;
@@ -679,8 +998,9 @@ void Room::enterCountdown(Level& level, uint64_t currentTick, bool triggeredByTi
     mCountdownTriggeredByTimeout = triggeredByTimeout;
     mLastAnnouncedCountdownSec = -1;
     if (triggeredByTimeout) broadcastMessage(level, isTeamMode(mConfig.mode)
-        ? "§e[GameMOD] 已自动分配缺少的队伍和配装，进入开局倒计时。"
-        : "§e[GameMOD] 已自动补齐配装，进入开局倒计时。");
+        ? "§e[基岩行动] 已自动分配缺少的队伍和配装，进入开局倒计时。"
+        : "§e[基岩行动] 已自动补齐配装，进入开局倒计时。");
+    syncRoomSnapshots(level, true);
     refreshAllHuds(level, currentTick);
 }
 
@@ -690,19 +1010,19 @@ bool Room::forceStart(Level& level, uint64_t currentTick, std::string& outError)
         outError = "当前房间状态无法强制开始";
         return false;
     }
-    if (playerCount() < static_cast<size_t>(std::max(2, mConfig.minPlayers))) {
-        outError = "至少需要 " + std::to_string(mConfig.minPlayers) + " 名玩家才能开始";
+    if (humanCount() == 0 || humanCount() + intendedBots() < 2) {
+        outError = i18n::tr("room.start.minimum_participants");
         return false;
     }
     if (defaultLoadout().empty()) {
         outError = "没有可用的默认预设套装，无法开局";
         return false;
     }
-    if (mState == RoomState::Waiting) enterPreparing(currentTick);
+    if (mState == RoomState::Waiting) enterPreparing(level, currentTick);
     enterCountdown(level, currentTick, true);
     if (mState != RoomState::Countdown) {
-        outError = isTeamMode(mConfig.mode) ? "无法完成队伍或装备分配，请确认所有玩家在线且已退出改枪沙盒"
-                                             : "无法完成装备分配，请确认所有玩家在线且已退出改枪沙盒";
+        outError = isTeamMode(mConfig.mode) ? "无法完成队伍或装备分配，请确认所有玩家在线"
+                                             : "无法完成装备分配，请确认所有玩家在线";
         return false;
     }
     return true;
@@ -714,22 +1034,24 @@ bool Room::forceStop(Level& level, uint64_t currentTick, std::string const& reas
         return true;
     }
     if (mState == RoomState::Ending || mPlayers.empty()) return false;
-    if (!reason.empty()) broadcastMessage(level, "§e[GameMOD] " + reason);
+    if (!reason.empty()) broadcastMessage(level, "§e[基岩行动] " + reason);
     shutdownReturnAll(&level);
     return true;
 }
 
 void Room::beginMatch(Level& level, uint64_t currentTick) {
     if (mState != RoomState::Countdown) return;
-    if (playerCount() < static_cast<size_t>(std::max(2, mConfig.minPlayers))) {
+    if (humanCount() < minimumHumans()) {
         mState = RoomState::Waiting;
         mStateEnteredTick = currentTick;
         mWaitTimeoutRemainingTicks = 0;
+        syncRoomSnapshots(level, true);
         return;
     }
-    if (!hasRequiredTeams()) {
+    if (!hasRequiredTeams() && !intendedBots()) {
         mState = RoomState::Preparing;
         mStateEnteredTick = currentTick;
+        syncRoomSnapshots(level, true);
         return;
     }
     if (defaultLoadout().empty()) {
@@ -737,29 +1059,40 @@ void Room::beginMatch(Level& level, uint64_t currentTick) {
         mStateEnteredTick = currentTick;
         mLastAnnouncedCountdownSec = -1;
         enterCountdown(level, currentTick, mCountdownTriggeredByTimeout);
+        if (mState == RoomState::Preparing) syncRoomSnapshots(level, true);
         return;
     }
 
-    // Close input surfaces while the room is still invulnerable. Preserve the original
-    // inventory snapshots until normal ending/quit, including when dispensing fails.
-    auto& sandbox = GunsmithSandbox::getInstance();
-    for (auto& [uuid, rp] : mPlayers) {
-        auto* player = onlinePlayer(level, rp);
-        if (!player) return;
-        UiRouter::getInstance().closeAllUi(*player);
-        if (rp.inGunsmithSandbox || sandbox.isInSandbox(uuid)) {
-            std::string error;
-            if (!sandbox.forceAbortByUuid(uuid, player, &error)) {
-                logger().warn("房间 {} 玩家 {} 改枪沙盒回收失败，暂缓开局: {}", mConfig.id, rp.name, error);
-                player->sendMessage("§c[GameMOD] 改枪沙盒回收失败，请重新登录再加入。");
-                mState = RoomState::Preparing;
-                mStateEnteredTick = currentTick;
-                mCountdownRemainingTicks = 0;
-                mLastAnnouncedCountdownSec = -1;
-                return;
+    // Resolve participants before spawning bots or clearing waiting-room state.
+    for (auto const& [uuid, member] : mPlayers) {
+        if (!onlinePlayer(level, member)) return;
+    }
+    spawnConfiguredBots(level, currentTick);
+    if (playerCount() < 2 || !hasRequiredTeams()) {
+        despawnBots();
+        enterPreparing(level, currentTick);
+        mCountdownRemainingTicks = 0;
+        mCountdownTriggeredByTimeout = false;
+        for (auto& [uuid, member] : mPlayers) {
+            member.ready = false;
+            if (auto* player = onlinePlayer(level, member)) {
+                giveWaitingToolbar(*player, member);
+                player->sendMessage(i18n::tr("room.start.bot_failed", i18n::playerLocale(*player)));
             }
         }
-        rp.inGunsmithSandbox = false;
+        syncRoster(level);
+        refreshAllHuds(level, currentTick);
+        return;
+    }
+
+    // Save and strip any temporary workshop inventory before legitimate match equipment is issued.
+    // New bots already have clean match state.
+    for (auto& [uuid, rp] : mPlayers) {
+        if (rp.isBot) continue;
+        auto* player = onlinePlayer(level, rp);
+        if (!player) return;
+        RoomManager::getInstance().beforeInventoryReset(*player);
+        closeNativeScreen(*player);
         rp.alive = false;
         rp.stats = {};
         rp.recentDamagers.clear();
@@ -768,9 +1101,19 @@ void Room::beginMatch(Level& level, uint64_t currentTick) {
     }
     mMatchStartTick = currentTick;
     mLastPeriodicCheckTick = currentTick;
-    mEmptyTeamSinceTick = 0;
+    mEmptyTeamSinceTick.reset();
     mDepartedPlayers.clear();
-
+    mMatchStartRealPlayers = humanCount();
+    auto const hasHumanOn = [&](TeamId team) {
+        return std::ranges::any_of(mPlayers, [team](auto const& entry) {
+            return !entry.second.isBot && entry.second.team == team;
+        });
+    };
+    mMatchStartedWithHumansOnBothTeams = isTeamMode(mConfig.mode)
+        && hasHumanOn(TeamId::Red) && hasHumanOn(TeamId::Blue);
+    mRankedMatch = !mHostConfig.isPrivate && mMatchStartRealPlayers >= 2;
+    mMatchId = mConfig.id;
+    if (!mRankedMatch) broadcastMessage(level, i18n::tr("room.stats_isolated"));
     auto* search = std::get_if<SearchAndDestroyRules>(&mMode->rules);
     uint64_t const matchDuration = toTicks(mConfig.rules.matchDurationSec);
     uint64_t const timedModeDuration = matchDuration ? matchDuration : std::numeric_limits<uint64_t>::max();
@@ -804,19 +1147,15 @@ void Room::beginMatch(Level& level, uint64_t currentTick) {
         }
     }
     if (!spawned) {
-        broadcastMessage(level, "§c[GameMOD] 战场出生点或配装不可用，本次开局已取消。");
+        broadcastMessage(level, "§c[基岩行动] 战场出生点或配装不可用，本次开局已取消。");
         shutdownReturnAll(&level);
         return;
     }
 
     mState = RoomState::InGame;
     mStateEnteredTick = currentTick;
-    for (auto const& [uuid, rp] : mPlayers) {
-        if (auto* player = onlinePlayer(level, rp)) {
-            if (!search) HudService::getInstance().sendTitle(*player, "§a§l战斗开始",
-                "§f" + std::string(isTeamMode(mConfig.mode) ? toDisplayName(rp.team) : toModeShortName(mConfig.mode)));
-        }
-    }
+    syncRoster(level);
+    syncRoomSnapshots(level, true);
     refreshAllHuds(level, currentTick);
 }
 
@@ -825,7 +1164,7 @@ void Room::spawnPlayerIntoMatch(Level& level, Player& player, RoomPlayer& rp, ui
     auto const liveEnemies = collectAliveEnemies(level, rp);
     std::vector<Location> enemies;
     enemies.reserve(liveEnemies.size());
-    for (auto const* enemy : liveEnemies) enemies.push_back(PlayerSnapshotStore::getPlayerLocation(*enemy));
+    for (auto const* enemy : liveEnemies) enemies.push_back(playerLocation(*enemy));
     std::optional<Location> spawn;
     if (auto* tdm = std::get_if<TeamDeathmatchMode>(&mMode->rules)) {
         auto const role = rp.team == TeamId::Blue ? PointRole::BlueSpawn : PointRole::RedSpawn;
@@ -853,58 +1192,64 @@ void Room::spawnPlayerIntoMatch(Level& level, Player& player, RoomPlayer& rp, ui
         return;
     }
 
-    UiRouter::getInstance().closeAllUi(player);
     auto ref = rp.pendingRespawnLoadout.empty() ? rp.activeLoadoutRef : rp.pendingRespawnLoadout;
-    if (!usableLoadout(rp.uuid, ref)) ref = defaultLoadout();
-    auto& armory = ArmoryManager::getInstance();
-    bool const firstSpawn = newRound || mState == RoomState::Countdown || rp.stats.deaths == 0;
-    bool const provideAmmo = ConfigManager::getInstance().get().loadout.autoProvideAmmo
-                          && (firstSpawn || mConfig.rules.refillAmmoOnRespawn);
-    auto equip = [&](std::string const& loadout) {
-        if (loadout.empty()) return false;
-        std::string error;
-        bool const equipped = armory.equipLoadoutToPlayer(player, loadout, rp.team, mConfig.rules.equipTeamArmorMarker, provideAmmo, error);
-        if (!equipped) {
-            logger().warn("房间 {} 发放玩家 {} 的配装 {} 失败: {}", mConfig.id, rp.name, loadout, error);
+    if (!rp.isBot) {
+        SpectateManager::getInstance().leaveSpectate(player);
+        RoomManager::getInstance().beforeInventoryReset(player);
+        PlayerStateReconciler::clearPlayerInventoryAndEffects(player);
+        TaczGateway::cancelReload(player);
+        if (!usableLoadout(rp.uuid, ref)) ref = defaultLoadout();
+        auto& armory = ArmoryManager::getInstance();
+        bool const firstSpawn = newRound || mState == RoomState::Countdown || rp.stats.deaths == 0;
+        bool const provideAmmo = ConfigManager::getInstance().get().loadout.autoProvideAmmo
+                              && (firstSpawn || mConfig.rules.refillAmmoOnRespawn);
+        auto equip = [&](std::string const& loadout) {
+            if (loadout.empty()) return false;
+            std::string error;
+            bool const equipped = armory.equipLoadoutToPlayer(player, loadout, rp.team, mConfig.rules.equipTeamArmorMarker, provideAmmo, error);
+            if (!equipped) {
+                logger().warn("房间 {} 发放玩家 {} 的配装 {} 失败: {}", mConfig.id, rp.name, loadout, error);
+                return false;
+            }
+            // Some invalid NBT entries are skipped by the dispenser. Do not mark a player
+            // alive if the selected kit placed nothing into their inventory.
+            auto& inventory = player.getInventory();
+            for (int slot = 0; slot < inventory.getContainerSize(); ++slot) {
+                if (!inventory.getItem(slot).isNull()) return true;
+            }
+            logger().warn("房间 {} 给玩家 {} 的配装 {} 未发放任何物品", mConfig.id, rp.name, loadout);
             return false;
+        };
+        if (!equip(ref)) {
+            auto fallback = defaultLoadout();
+            if (fallback == ref || !equip(fallback)) {
+                PlayerStateReconciler::clearPlayerInventoryAndEffects(player);
+                return;
+            }
+            ref = std::move(fallback);
         }
-        // Some invalid NBT entries are skipped by the dispenser. Do not mark a player
-        // alive if the selected kit placed nothing into their inventory.
-        auto& inventory = player.getInventory();
-        for (int slot = 0; slot < inventory.getContainerSize(); ++slot) {
-            if (!inventory.getItem(slot).isNull()) return true;
-        }
-        logger().warn("房间 {} 给玩家 {} 的配装 {} 未发放任何物品", mConfig.id, rp.name, loadout);
-        return false;
-    };
-    if (!equip(ref)) {
-        auto fallback = defaultLoadout();
-        if (fallback == ref || !equip(fallback)) {
-            player.sendMessage("§c[GameMOD] 没有可发放的配装，无法入场。");
-            return;
-        }
-        ref = std::move(fallback);
+        rp.activeLoadoutRef = std::move(ref);
     }
-
-    rp.activeLoadoutRef = std::move(ref);
     rp.pendingRespawnLoadout.clear();
     rp.recentDamagers.clear();
     rp.lastDamagedTick = currentTick;
     rp.lastActiveTick = currentTick;
     rp.outOfBoundsSinceTick = 0;
-    PlayerSnapshotStore::healAndFeed(player);
-    player.setPlayerGameType(GameType::Adventure);
+    healAndFeed(player);
+    setRespawnPhysics(player, false);
     teleportWithinRoom(player, rp, *spawn, currentTick);
     // The client can lose visibility/HUD state during a dimension switch. Delayed
     // HUD sync restores visibility again after the client loads the new dimension.
     HologramLibFacade::getInstance().restorePlayerVisibility(player.getRealName());
     rp.respawnAtTick = 0;
+    rp.lastRespawnCooldownSec = -1;
     rp.spawnProtectUntilTick = currentTick + toTicks(mConfig.rules.spawnProtectionSec);
     rp.spawnedAtTick = currentTick;
     rp.alive = true;
-    if (newRound && player.getInventory().getItem(kObjectiveSlot).isNull()) {
-        setToolbarItem(player, kObjectiveSlot, "minecraft:clock", "§6爆破目标 · 安装/拆除", "room_objective");
-        player.refreshInventory();
+    if (rp.isBot) (void)BotManager::getInstance().setBotCombatEnabled(rp.uuid, true);
+    else {
+        equipInGameUtilitySlots(player, isHost(rp.uuid));
+        closeNativeScreen(player);
     }
 }
 
@@ -923,8 +1268,6 @@ bool Room::spawnSearchRound(Level& level, uint64_t currentTick) {
         if (!player) continue;
         spawnPlayerIntoMatch(level, *player, rp, currentTick, true);
         if (!rp.alive) return false;
-        HudService::getInstance().sendTitle(*player, "§6第 " + std::to_string(search.round().number) + " 回合",
-            rp.team == search.round().attackers ? "§c进攻方：安装炸弹 · /game objective" : "§9防守方：阻止或拆除炸弹");
     }
     return true;
 }
@@ -991,7 +1334,7 @@ void Room::handlePlayerLethalHit(
     bool headshot,
     std::string const& weaponName,
     uint64_t currentTick,
-    TaczAdapter::AmmoReward const* ammoReward
+    TaczAdapter::AmmoReward const* ammoReward, std::string_view weaponId
 ) {
     auto* dead = findPlayer(victim.getUuid().asString());
     if (!dead || !canPlayerFight(*dead)) return;
@@ -1012,10 +1355,15 @@ void Room::handlePlayerLethalHit(
         }
     }
 
+    mLastTick = currentTick;
     dead->alive = false;
     dead->respawnAtTick = search ? 0 : currentTick + std::max<uint64_t>(1, toTicks(mConfig.rules.respawnDelaySec));
     dead->spawnProtectUntilTick = 0;
     dead->outOfBoundsSinceTick = 0;
+    if (attacker && !attacker->isBot && !dead->isBot && areOpponents(*attacker, *dead)) {
+        ++attacker->rewardKills;
+        if (headshot) ++attacker->rewardHeadshots;
+    }
     if (auto* tdm = std::get_if<TeamDeathmatchMode>(&mMode->rules)) {
         tdm->onKill(mConfig, attacker, *dead, assisters, headshot && attacker);
     } else {
@@ -1028,33 +1376,50 @@ void Room::handlePlayerLethalHit(
     dead->recentDamagers.clear();
 
     auto& holo = HologramLibFacade::getInstance();
-    UiRouter::getInstance().closeAllUi(victim);
-    PlayerSnapshotStore::healAndFeed(victim);
-    PlayerSnapshotStore::clearPlayerInventory(victim);
-    // A broadcast death animation is also received by the victim: clients
-    // can treat it as native death even though the server cancelled the hit.
+    TaczGateway::cancelReload(victim);
+    healAndFeed(victim);
     holo.playHurtEffect(static_cast<int64_t>(victim.getRuntimeID().rawID));
-    holo.setPlayerHidden(victim.getRealName(), true);
-    // Stage the dead player out of combat without entering vanilla death or
-    // switching to spectator mode (which would disable the loadout toolbar).
-    if (mConfig.gatherPoint) teleportWithinRoom(victim, *dead, *mConfig.gatherPoint, currentTick);
-    equipRespawnSwitchToolbar(victim);
-    HudService::getInstance().sendTitle(
-        victim,
-        attacker ? "§c你被 " + attacker->name + " 击杀" : "§c你已阵亡",
-        search ? "§e下回合入场 · 使用指南针切换配装"
-               : "§e" + std::to_string(mConfig.rules.respawnDelaySec) + " 秒后复活 · 使用指南针切换配装"
-    );
-    auto const victimLabel = std::string(teamColor(dead->team)) + dead->name;
+    if (dead->isBot) {
+        (void)BotManager::getInstance().setBotCombatEnabled(dead->uuid, false);
+        if (mConfig.gatherPoint) teleportWithinRoom(victim, *dead, *mConfig.gatherPoint, currentTick);
+    } else {
+        closeNativeScreen(victim);
+        PlayerStateReconciler::clearPlayerInventoryAndEffects(victim);
+        if (search) {
+            if (mConfig.gatherPoint) {
+                teleportWithinRoom(victim, *dead, *mConfig.gatherPoint, currentTick);
+                (void)SpectateManager::getInstance().enterSpectate(victim, mConfig.id, *mConfig.gatherPoint,
+                    *mConfig.gatherPoint, liveCombatants(level), mConfig.bounds);
+            }
+            equipRespawnSwitchToolbar(victim);
+        } else {
+            stageRespawnPlayer(victim, *dead, currentTick);
+        }
+    }
+    syncRoster(level);
+    net::KillFeedEventPacket packet;
+    packet.victimName = dead->name;
+    packet.victimTeam = static_cast<uint8_t>(dead->team);
+    packet.victimIsBot = dead->isBot;
+    packet.weaponGunId = weaponId;
+    packet.weaponDisplayName = weaponName;
+    packet.isHeadshot = headshot;
+    packet.timestampMs = static_cast<uint32_t>(currentTick * 50);
     if (attacker) {
-        auto const weapon = weaponName.empty() ? "" : " §7[" + weaponName + "]";
-        broadcastMessage(level, std::string(teamColor(attacker->team)) + attacker->name + weapon + " §7☠ " + victimLabel);
-        if (ammoReward && mConfig.rules.bonusMagOnKill && areOpponents(*attacker, *dead)) {
+        packet.killerName = attacker->name;
+        packet.killerTeam = static_cast<uint8_t>(attacker->team);
+        packet.killerIsBot = attacker->isBot;
+        if (killer && ammoReward && mConfig.rules.bonusMagOnKill && areOpponents(*attacker, *dead)) {
             TaczAdapter::giveBonusMagOnKill(*killer, *ammoReward);
         }
-    } else {
-        broadcastMessage(level, victimLabel + " §7阵亡");
     }
+    level.forEachPlayer(std::function<bool(Player&)>{[&](Player& player) {
+        auto const uuid = player.getUuid().asString();
+        if (hasOccupant(uuid) && !BotManager::getInstance().isBotUuid(uuid)) {
+            (void)net::ServerNetGateway::getInstance().sendKillFeed(player, packet);
+        }
+        return true;
+    }});
     tickMode(level, currentTick);
     if (mState == RoomState::InGame) refreshAllHuds(level, currentTick);
 }
@@ -1069,35 +1434,79 @@ std::vector<Player const*> Room::collectAliveEnemies(Level& level, RoomPlayer co
     return enemies;
 }
 
+void Room::checkDepartureOutcome(Level& level, uint64_t currentTick) {
+    int red = 0, blue = 0, redReal = 0, blueReal = 0, realCount = 0, total = 0;
+    std::string const* remainingHuman = nullptr;
+    for (auto const& [uuid, member] : mPlayers) {
+        // Dead players, including staged JIP and intermission players, are still competitors.
+        if (!isEligibleParticipant(member.team) || !onlinePlayer(level, member)) continue;
+        ++total;
+        if (member.team == TeamId::Red) ++red;
+        if (member.team == TeamId::Blue) ++blue;
+        if (member.isBot) continue;
+        ++realCount;
+        if (member.team == TeamId::Red) ++redReal;
+        if (member.team == TeamId::Blue) ++blueReal;
+        remainingHuman = &uuid;
+    }
+
+    bool const teamMode = isTeamMode(mConfig.mode);
+    if (realCount == 0) {
+        beginEnding(level, {TeamId::None, teamMode ? "双方均无在线玩家" : "无在线玩家", {}, false}, currentTick,
+                    teamMode ? "combat.match.no_online_teams" : "combat.match.no_online_players");
+        return;
+    }
+
+    TeamId emptyTeam = TeamId::None;
+    if (teamMode) {
+        if (red == 0 || (mMatchStartedWithHumansOnBothTeams && redReal == 0)) emptyTeam = TeamId::Red;
+        else if (blue == 0 || (mMatchStartedWithHumansOnBothTeams && blueReal == 0)) emptyTeam = TeamId::Blue;
+    }
+    bool const lostCompetition = teamMode ? emptyTeam != TeamId::None
+        : total <= 1 || (mMatchStartRealPlayers >= 2 && realCount == 1);
+    if (!lostCompetition) {
+        mEmptyTeamSinceTick.reset();
+        return;
+    }
+    if (!mEmptyTeamSinceTick) mEmptyTeamSinceTick = currentTick;
+    if (elapsed(currentTick, *mEmptyTeamSinceTick) < toTicks(mConfig.rules.emptyTeamForfeitSec)) return;
+
+    if (!teamMode) {
+        beginEnding(level, {TeamId::None, "其余玩家均已掉线/退出", *remainingHuman}, currentTick,
+                    "combat.match.other_players_left");
+    } else if (emptyTeam == TeamId::Red) {
+        beginEnding(level, {TeamId::Blue, "红队全员掉线/退出"}, currentTick, "combat.match.red_team_left");
+    } else {
+        beginEnding(level, {TeamId::Red, "蓝队全员掉线/退出"}, currentTick, "combat.match.blue_team_left");
+    }
+}
+
 void Room::tickMode(Level& level, uint64_t currentTick) {
     if (mState != RoomState::InGame) return;
-    auto const red = countTeam(TeamId::Red);
-    auto const blue = countTeam(TeamId::Blue);
-    bool const lostCompetition = isTeamMode(mConfig.mode) ? red == 0 || blue == 0 : mPlayers.size() < 2;
-    if (lostCompetition) {
-        if (!mEmptyTeamSinceTick) mEmptyTeamSinceTick = currentTick;
-    } else {
-        mEmptyTeamSinceTick = 0;
-    }
-    int const emptySec = mEmptyTeamSinceTick ? ticksToSeconds(elapsed(currentTick, mEmptyTeamSinceTick)) : 0;
+
     if (auto const* tdm = std::get_if<TeamDeathmatchMode>(&mMode->rules)) {
+        // Room handles roster forfeits for every mode; ask the legacy TDM helper only about score/time.
         if (auto outcome = tdm->checkWinCondition(mConfig, ticksToSeconds(elapsed(currentTick, mMatchStartTick)),
-                                                  red, blue, emptySec)) {
-            beginEnding(level, *outcome, currentTick);
+                                                  1, 1, 0)) {
+            bool const reachedTarget = mConfig.rules.targetScore > 0
+                && std::max(getRedScore(), getBlueScore()) >= mConfig.rules.targetScore;
+            auto const reason = reachedTarget ? ModeEndReason::TargetScore : ModeEndReason::TimeExpired;
+            outcome->reason = reasonText(reason);
+            beginEnding(level, *outcome, currentTick, endingReasonKey(reason));
         }
         return;
     }
 
     if (auto* dom = std::get_if<DominationRules>(&mMode->rules)) {
         dom->tick(currentTick, objectiveRoster(level, mPlayers, mConfig.bounds, currentTick));
-        if (dom->outcome()) {
-            beginEnding(level, matchOutcome(*dom->outcome()), currentTick);
+        if (auto const& outcome = dom->outcome()) {
+            beginEnding(level, matchOutcome(*outcome), currentTick, endingReasonKey(outcome->reason));
             return;
         }
     } else if (auto* ffa = std::get_if<FreeForAllRules>(&mMode->rules)) {
         ffa->tick(currentTick);
-        if (ffa->outcome()) {
-            beginEnding(level, matchOutcome(*ffa->outcome()), currentTick);
+        if (auto const& outcome = ffa->outcome()) {
+            beginEnding(level, matchOutcome(*outcome), currentTick, endingReasonKey(outcome->reason));
             return;
         }
     } else if (auto* search = std::get_if<SearchAndDestroyRules>(&mMode->rules)) {
@@ -1105,63 +1514,89 @@ void Room::tickMode(Level& level, uint64_t currentTick) {
         auto const participants = objectiveRoster(level, mPlayers, mConfig.bounds, currentTick);
         search->tick(currentTick, participants);
         auto const& round = search->round();
-        if (search->outcome()) {
-            beginEnding(level, matchOutcome(*search->outcome()), currentTick);
+        if (auto const& outcome = search->outcome()) {
+            beginEnding(level, matchOutcome(*outcome), currentTick, endingReasonKey(outcome->reason));
             return;
         }
         if (previous != round.phase && round.phase == SearchRoundPhase::BombPlanted) {
-            broadcastMessage(level, "§6[GameMOD] 炸弹已安装：" + std::string(toKey(*round.plantedSite)));
+            broadcastMessage(level, "§6[基岩行动] 炸弹已安装：" + std::string(toKey(*round.plantedSite)));
         } else if (previous != SearchRoundPhase::RoundEnded && round.phase == SearchRoundPhase::RoundEnded) {
             mMode->roundCombatEpoch = 0;
             mMode->roundIntermissionUntil = currentTick + kRoundIntermission;
-            broadcastMessage(level, "§6[GameMOD] 回合结束 · " + std::string(reasonText(round.reason))
+            broadcastMessage(level, "§6[基岩行动] 回合结束 · " + std::string(reasonText(round.reason))
                 + " · " + (round.winner == TeamId::None ? "平局" : std::string(toDisplayName(round.winner)) + "获胜"));
             for (auto& [uuid, member] : mPlayers) {
                 member.alive = false;
                 member.spawnProtectUntilTick = 0;
                 member.recentDamagers.clear();
                 if (auto* player = onlinePlayer(level, member)) {
-                    UiRouter::getInstance().closeAllUi(*player);
-                    PlayerSnapshotStore::clearPlayerInventory(*player);
+                    if (member.isBot) {
+                        (void)BotManager::getInstance().setBotCombatEnabled(uuid, false);
+                        if (mConfig.gatherPoint) teleportWithinRoom(*player, member, *mConfig.gatherPoint, currentTick);
+                        continue;
+                    }
+                    closeNativeScreen(*player);
+                    PlayerStateReconciler::clearPlayerInventoryAndEffects(*player);
                     if (mConfig.gatherPoint) teleportWithinRoom(*player, member, *mConfig.gatherPoint, currentTick);
                     equipRespawnSwitchToolbar(*player);
                 }
             }
+            if (restoreSearchRound) {
+                mRoundRestorePending = true;
+                restoreSearchRound([this](bool ok) {
+                    mRoundRestorePending = false;
+                    mRoundRestoreFailed = !ok;
+                });
+            }
+            syncRoster(level);
             refreshAllHuds(level, currentTick);
         }
-        if (round.phase == SearchRoundPhase::RoundEnded && !lostCompetition
+        if (mRoundRestoreFailed) {
+            beginEnding(level, {TeamId::None, i18n::tr("cmd.error.failed"), {}, false}, currentTick);
+            return;
+        }
+        if (round.phase == SearchRoundPhase::RoundEnded && !mEmptyTeamSinceTick && !mRoundRestorePending
             && currentTick >= mMode->roundIntermissionUntil
             && search->beginNextRound(currentTick, participants)) {
             if (!spawnSearchRound(level, currentTick)) {
                 beginEnding(level, {TeamId::None, "战场出生点或配装不可用，已终止爆破对局", {}, false}, currentTick);
             } else {
+                syncRoster(level);
                 refreshAllHuds(level, currentTick);
             }
             return;
         }
     }
-
-    if (mPlayers.empty() || (lostCompetition && mConfig.rules.emptyTeamForfeitSec > 0
-                              && emptySec >= mConfig.rules.emptyTeamForfeitSec)) {
-        if (mPlayers.empty()) {
-            beginEnding(level, {TeamId::None, "所有玩家退出", {}, false}, currentTick);
-        } else if (!isTeamMode(mConfig.mode)) {
-            std::string const winner = mPlayers.begin()->first;
-            beginEnding(level, {TeamId::None, winner.empty() ? "所有玩家退出" : "其他玩家均已退出", winner}, currentTick);
-        } else {
-            TeamId const winner = red > 0 ? TeamId::Red : blue > 0 ? TeamId::Blue : TeamId::None;
-            beginEnding(level, {winner, "对方队伍已退出"}, currentTick);
-        }
-    }
 }
 
-void Room::beginEnding(Level& level, MatchOutcome const& outcome, uint64_t currentTick) {
+std::string Room::endingTitle(std::string_view locale) const {
+    if (mLastAborted) return i18n::tr("combat.match.terminated", locale);
+    if (!mLastWinnerName.empty()) {
+        return i18n::trfLocale("combat.match.player_victory", locale, mLastWinnerName);
+    }
+    if (mLastWinner == TeamId::Red) return i18n::tr("combat.match.red_victory", locale);
+    if (mLastWinner == TeamId::Blue) return i18n::tr("combat.match.blue_victory", locale);
+    return i18n::tr("combat.match.draw", locale);
+}
+
+std::string Room::endingReason(std::string_view locale) const {
+    if (mLastEndingReasonKey.empty()) return mLastEndingReason;
+    auto text = i18n::tr(mLastEndingReasonKey, locale);
+    return text == mLastEndingReasonKey ? mLastEndingReason : text;
+}
+
+void Room::beginEnding(Level& level, MatchOutcome const& outcome, uint64_t currentTick, std::string_view reasonKey) {
     if (mState != RoomState::InGame) return;
     mState = RoomState::Ending;
     mStateEnteredTick = currentTick;
     mEndingRemainingTicks = toTicks(mConfig.rules.endingDurationSec);
     mLastWinner = outcome.winner;
     mLastAborted = !outcome.completed;
+    mLastEndingReason = outcome.reason;
+    mLastEndingReasonKey = reasonKey;
+    mMatchStartRealPlayers = 0;
+    mMatchStartedWithHumansOnBothTeams = false;
+    mEmptyTeamSinceTick.reset();
     Roster contenders = mDepartedPlayers;
     for (auto const& [uuid, member] : mPlayers) {
         auto& entry = contenders[uuid];
@@ -1177,7 +1612,7 @@ void Room::beginEnding(Level& level, MatchOutcome const& outcome, uint64_t curre
     auto const mvp = outcome.completed ? computeMatchMvp(contenders) : MvpSummary{};
     mLastMvpName = mvp.name;
 
-    if (mDb && outcome.completed) {
+    if (mDb && isRanked() && outcome.completed) {
         MatchHistoryRecord record{};
         record.roomId = mConfig.id;
         record.mode = toModeCode(mConfig.mode);
@@ -1194,15 +1629,19 @@ void Room::beginEnding(Level& level, MatchOutcome const& outcome, uint64_t curre
         if (!mDb->insertMatchHistory(record)) logger().warn("房间 {} 保存对局历史失败: {}", mConfig.id, mDb->lastError());
     }
 
-    auto& ui = UiRouter::getInstance();
+    SpectateManager::getInstance().cleanupRoom(level, mConfig.id);
+    despawnBots();
     auto& holo = HologramLibFacade::getInstance();
-    auto const title = mLastAborted ? "§e§l对局已终止" : !mLastWinnerName.empty() ? "§6§l" + mLastWinnerName + " 获胜！" :
-        mLastWinner == TeamId::None ? "§e§l平局" : std::string(teamColor(mLastWinner))
-            + std::string(toDisplayName(mLastWinner)) + "获胜！";
     auto persistStats = [&](std::string const& uuid, RoomPlayer const& member) {
+        if (member.isBot || member.name.empty()) return;
         bool const won = !outcome.winnerUuid.empty() ? uuid == outcome.winnerUuid
             : mLastWinner != TeamId::None && member.team == mLastWinner;
-        if (mDb && outcome.completed && !mDb->recordMatchPlayerStats(uuid, member.name, won, member.stats)) {
+        auto const eligible = outcome.completed && isRanked();
+        if (!economy::EconomyService::getInstance().settleMatchRewards({uuid, mMatchId, eligible, won,
+                                                                       member.rewardKills, member.rewardHeadshots})) {
+            logger().warn("房间 {} 结算玩家 {} 奖励失败", mConfig.id, member.name);
+        }
+        if (mDb && eligible && !mDb->recordMatchPlayerStats(uuid, member.name, won, member.stats)) {
             logger().warn("房间 {} 保存玩家 {} 的战绩失败: {}", mConfig.id, member.name, mDb->lastError());
         }
     };
@@ -1213,14 +1652,26 @@ void Room::beginEnding(Level& level, MatchOutcome const& outcome, uint64_t curre
         rp.respawnAtTick = 0;
         rp.spawnProtectUntilTick = 0;
         if (auto* player = onlinePlayer(level, rp)) {
-            ui.closeAllUi(*player);
-            PlayerSnapshotStore::clearPlayerInventory(*player);
+            RoomManager::getInstance().beforeInventoryReset(*player);
+            closeNativeScreen(*player);
+            sendActionBar(*player, {});
+            PlayerStateReconciler::clearPlayerInventoryAndEffects(*player);
             holo.restorePlayerVisibility(player->getRealName());
-            HudService::getInstance().sendTitle(*player, title, "§f" + outcome.reason);
+            equipInGameUtilitySlots(*player, isHost(uuid));
         }
     }
-    broadcastMessage(level, "§6[GameMOD] §f" + outcome.reason);
-    if (!mLastMvpName.empty()) broadcastMessage(level, "§6[GameMOD] §f本局 MVP：§e" + mLastMvpName);
+    std::string_view const titleColor = mLastWinner == TeamId::Red ? "§c" : mLastWinner == TeamId::Blue ? "§9" : "§e";
+    level.forEachPlayer(std::function<bool(Player&)>{[&](Player& player) {
+        if (!hasOccupant(player.getUuid().asString())) return true;
+        auto const locale = i18n::playerLocale(player);
+        player.sendMessage(fmt::format("§6[基岩行动] {}{} §7· §f{}", titleColor, endingTitle(locale),
+                                      i18n::trfLocale("combat.match.reason", locale, endingReason(locale))));
+        if (!mLastMvpName.empty()) {
+            player.sendMessage("§6[基岩行动] §f" + i18n::trfLocale("combat.match.mvp", locale, mLastMvpName));
+        }
+        return true;
+    }});
+    syncRoomSnapshots(level, true);
     refreshAllHuds(level, currentTick);
 }
 
@@ -1229,6 +1680,17 @@ void Room::finishEndingAndReset(Level& level) { shutdownReturnAll(&level); }
 void Room::shutdownReturnAll(Level* level) {
     // Ending prevents per-removal transitions and repeated HUD broadcasts during bulk cleanup.
     mState = RoomState::Ending;
+    if (level) {
+        auto const spectators = mSpectators;
+        for (auto const& [uuid, name] : spectators) {
+            if (auto nativeUuid = mce::UUID::tryFromString(uuid)) {
+                if (auto* player = level->getPlayer(*nativeUuid)) removeSpectator(*player, true);
+            }
+        }
+        SpectateManager::getInstance().cleanupRoom(*level, mConfig.id);
+    }
+    mSpectators.clear();
+    despawnBots();
     while (!mPlayers.empty()) {
         auto const uuid = mPlayers.begin()->first;
         std::string error;
@@ -1247,8 +1709,10 @@ void Room::shutdownReturnAll(Level* level) {
     mWaitTimeoutRemainingTicks = 0;
     mCountdownRemainingTicks = 0;
     mMatchStartTick = 0;
+    mMatchStartRealPlayers = 0;
+    mMatchStartedWithHumansOnBothTeams = false;
     mEndingRemainingTicks = 0;
-    mEmptyTeamSinceTick = 0;
+    mEmptyTeamSinceTick.reset();
     mLastHudRefreshTick = 0;
     mLastPeriodicCheckTick = 0;
     mLastAnnouncedCountdownSec = -1;
@@ -1256,20 +1720,24 @@ void Room::shutdownReturnAll(Level* level) {
     mLastWinner = TeamId::None;
     mLastAborted = false;
     mLastWinnerName.clear();
+    mLastEndingReason.clear();
+    mLastEndingReasonKey.clear();
     mLastMvpName.clear();
 }
 
 void Room::tick(Level& level, uint64_t currentTick) {
+    mLastTick = currentTick;
     switch (mState) {
     case RoomState::Waiting:
-        if (playerCount() >= static_cast<size_t>(std::max(2, mConfig.minPlayers))) enterPreparing(currentTick);
+        if (humanCount() >= minimumHumans()) enterPreparing(level, currentTick);
         break;
     case RoomState::Preparing: {
-        if (playerCount() < static_cast<size_t>(std::max(2, mConfig.minPlayers))) {
+        if (humanCount() < minimumHumans()) {
             mState = RoomState::Waiting;
             mStateEnteredTick = currentTick;
             mWaitTimeoutRemainingTicks = 0;
             mLastAnnouncedCountdownSec = -1;
+            syncRoomSnapshots(level, true);
             break;
         }
         bool const timedOut = remaining(mWaitTimeoutRemainingTicks, currentTick, mStateEnteredTick) == 0;
@@ -1285,17 +1753,13 @@ void Room::tick(Level& level, uint64_t currentTick) {
             beginMatch(level, currentTick);
         } else if (seconds != mLastAnnouncedCountdownSec) {
             mLastAnnouncedCountdownSec = seconds;
-            if (seconds <= 5 || seconds == mConfig.countdownSec) {
-                for (auto const& [uuid, rp] : mPlayers) {
-                    if (auto* player = onlinePlayer(level, rp)) {
-                        HudService::getInstance().sendTitle(*player, "§a" + std::to_string(seconds), "§7战斗即将开始", 0, 15, 5);
-                    }
-                }
-            }
         }
         break;
     }
     case RoomState::InGame: {
+        // Check roster loss even during SND intermission, before mode objectives or round restart.
+        checkDepartureOutcome(level, currentTick);
+        if (mState != RoomState::InGame) break;
         tickMode(level, currentTick);
         if (mState != RoomState::InGame) break;
         bool const search = mConfig.mode == GameModeType::SearchAndDestroy;
@@ -1308,13 +1772,21 @@ void Room::tick(Level& level, uint64_t currentTick) {
             auto* player = onlinePlayer(level, rp);
             if (!player) continue;
             if (!rp.alive) {
-                if (!search && rp.respawnAtTick && currentTick >= rp.respawnAtTick) {
+                if (rp.isBot && !search && rp.respawnAtTick && currentTick >= rp.respawnAtTick) {
                     spawnPlayerIntoMatch(level, *player, rp, currentTick);
                     if (!rp.alive) departures.emplace_back(uuid, player);
-                } else if (periodic && mConfig.gatherPoint) {
+                    continue;
+                }
+                if (canRespawnControl(&rp)) {
+                    int const seconds = respawnCooldownSeconds(rp.respawnAtTick, currentTick);
+                    if (seconds != rp.lastRespawnCooldownSec) updateRespawnHud(*player, rp, seconds, false);
+                }
+                if (periodic && mConfig.gatherPoint && !SpectateManager::getInstance().isSpectating(uuid)) {
                     // Keep respawning players near the staging spot without disabling item use.
-                    auto const loc = PlayerSnapshotStore::getPlayerLocation(*player);
-                    if (loc.dimension != mConfig.gatherPoint->dimension || loc.distanceTo(*mConfig.gatherPoint) > 1.5f) {
+                    auto const loc = playerLocation(*player);
+                    if (loc.dimension != mConfig.gatherPoint->dimension
+                        || (mConfig.bounds.enabled && !mConfig.bounds.contains(loc))
+                        || loc.distanceTo(*mConfig.gatherPoint) > 5.0f) {
                         teleportWithinRoom(*player, rp, *mConfig.gatherPoint, currentTick);
                     }
                 }
@@ -1324,22 +1796,18 @@ void Room::tick(Level& level, uint64_t currentTick) {
 
             auto const movement = player->getVelocity();
             if (movement.x * movement.x + movement.z * movement.z > 0.0025f) rp.lastActiveTick = currentTick;
-            if (mConfig.rules.afkKickSec > 0 && elapsed(currentTick, rp.lastActiveTick) >= toTicks(mConfig.rules.afkKickSec)) {
-                player->sendMessage("§e[GameMOD] 长时间未操作，已退出对局。");
+            if (!rp.isBot && mConfig.rules.afkKickSec > 0 && elapsed(currentTick, rp.lastActiveTick) >= toTicks(mConfig.rules.afkKickSec)) {
+                player->sendMessage("§e[基岩行动] 长时间未操作，已退出对局。");
                 departures.emplace_back(uuid, player);
                 continue;
             }
 
-            if (mConfig.bounds.enabled && !mConfig.bounds.contains(PlayerSnapshotStore::getPlayerLocation(*player))) {
+            if (mConfig.bounds.enabled && !mConfig.bounds.contains(playerLocation(*player))) {
                 if (rp.outOfBoundsSinceTick == 0) rp.outOfBoundsSinceTick = currentTick;
                 auto const left = remaining(toTicks(mConfig.bounds.outOfBoundsGraceSec), currentTick, rp.outOfBoundsSinceTick);
                 if (left == 0) {
                     handlePlayerLethalHit(level, *player, nullptr, false, {}, currentTick);
                     if (mState != RoomState::InGame) break;
-                } else {
-                    HudService::getInstance().sendActionBar(
-                        *player, "§c请返回战场！剩余 " + std::to_string(ticksToRemainingSeconds(left)) + " 秒"
-                    );
                 }
             } else {
                 rp.outOfBoundsSinceTick = 0;
@@ -1365,9 +1833,14 @@ void Room::tick(Level& level, uint64_t currentTick) {
                 }
             }
         }
-        for (auto const& [uuid, player] : departures) {
-            std::string error;
-            removePlayer(uuid, player, &level, true, currentTick, error);
+        if (mState == RoomState::InGame && !departures.empty()) {
+            // Apply this tick's queued departures together so a player also being removed cannot win a forfeit.
+            for (auto const& [uuid, player] : departures) {
+                std::string error;
+                removePlayer(uuid, player, nullptr, true, currentTick, error);
+            }
+            checkDepartureOutcome(level, currentTick);
+            if (mState == RoomState::InGame) syncRoster(level);
         }
         break;
     }
@@ -1382,120 +1855,130 @@ void Room::tick(Level& level, uint64_t currentTick) {
         return;
     }
 
-    if (elapsed(currentTick, mLastHudRefreshTick) >= kHudInterval) refreshAllHuds(level, currentTick);
-    else {
-        for (auto& [uuid, rp] : mPlayers) {
-            if (rp.pendingHudSync && currentTick >= rp.hudSyncAtTick) {
-                if (auto* player = onlinePlayer(level, rp)) {
-                    rp.pendingHudSync = false;
-                    if (mState != RoomState::InGame || rp.alive) {
-                        HologramLibFacade::getInstance().restorePlayerVisibility(player->getRealName());
-                    } else if (rp.stats.deaths > 0) {
-                        HologramLibFacade::getInstance().setPlayerHidden(player->getRealName(), true);
-                    }
-                    refreshPlayerHud(*player, rp, currentTick);
-                }
-            }
-        }
+    if (elapsed(currentTick, mLastHudRefreshTick) >= kHudInterval) {
+        syncRoster(level);
+        refreshAllHuds(level, currentTick);
     }
 }
 
 void Room::refreshAllHuds(Level& level, uint64_t currentTick) {
     mLastHudRefreshTick = currentTick;
     for (auto& [uuid, rp] : mPlayers) {
+        if (rp.isBot) continue;
         auto* player = onlinePlayer(level, rp);
         if (!player) continue;
         if (rp.pendingHudSync) {
             if (currentTick < rp.hudSyncAtTick) continue;
             rp.pendingHudSync = false;
-            auto& holo = HologramLibFacade::getInstance();
-            if (mState != RoomState::InGame || rp.alive) holo.restorePlayerVisibility(player->getRealName());
-            else if (rp.stats.deaths > 0) holo.setPlayerHidden(player->getRealName(), true);
         }
         refreshPlayerHud(*player, rp, currentTick);
+    }
+    for (auto const& [uuid, name] : mSpectators) {
+        if (auto nativeUuid = mce::UUID::tryFromString(uuid)) {
+            if (auto* player = level.getPlayer(*nativeUuid)) {
+                RoomPlayer viewer;
+                viewer.uuid = uuid;
+                viewer.team = TeamId::Spectator;
+                refreshPlayerHud(*player, viewer, currentTick);
+            }
+        }
     }
 }
 
 void Room::refreshPlayerHud(Player& player, RoomPlayer const& rp, uint64_t currentTick) {
-    if (rp.pendingHudSync) return;
-    int const seconds = getRemainingTimerSec(currentTick);
-    auto& hud = HudService::getInstance();
-    if (mState == RoomState::Ending) {
-        hud.updateEndingHud(player, mConfig, mLastWinner, getRedScore(), getBlueScore(), mLastMvpName, seconds,
-                            modeHudInfo(rp, currentTick));
-        return;
+    if (rp.pendingHudSync || rp.isBot) return;
+    auto& gateway = net::ServerNetGateway::getInstance();
+    using net::HudPhase;
+    auto const* search = std::get_if<SearchAndDestroyRules>(&mMode->rules);
+    bool const isSpectating = SpectateManager::getInstance().isSpectating(rp.uuid);
+    HudPhase phase = HudPhase::Waiting;
+    if (mState == RoomState::Countdown) phase = HudPhase::Countdown;
+    else if (mState == RoomState::Ending) phase = HudPhase::MatchEnd;
+    else if (mState == RoomState::InGame) {
+        if (search && search->round().phase == SearchRoundPhase::RoundEnded) phase = HudPhase::RoundEnd;
+        else phase = isSpectating ? HudPhase::Spectating : HudPhase::InGame;
     }
-    auto const loadoutName = rp.activeLoadoutRef.empty() ? "未选择配装"
-        : ArmoryManager::getInstance().getLoadoutDisplayName(rp.uuid, rp.activeLoadoutRef);
-    if (mState == RoomState::InGame) {
-        hud.updateInGameHud(player, mConfig, rp, getRedScore(), getBlueScore(), seconds, loadoutName,
-                            modeHudInfo(rp, currentTick));
-        if (!rp.alive && mConfig.mode == GameModeType::SearchAndDestroy) {
-            hud.sendActionBar(player, "§e下回合入场 · 使用指南针切换配装");
-        } else if (!rp.alive && rp.respawnAtTick > currentTick) {
-            hud.sendActionBar(player, "§e" + std::to_string(ticksToRemainingSeconds(rp.respawnAtTick - currentTick))
-                + " 秒后入场 · 使用指南针切换配装");
-        }
-    } else if (isWaitingState(mState) || mState == RoomState::Countdown) {
-        hud.updateWaitingHud(player, mConfig, mState, rp, static_cast<int>(playerCount()), countReady(), countTeam(TeamId::Red),
-            countTeam(TeamId::Blue), seconds, mState == RoomState::Countdown ? mConfig.countdownSec : mConfig.waitTimeoutSec,
-            loadoutName);
-    }
-}
-
-ModeHudInfo Room::modeHudInfo(RoomPlayer const& rp, uint64_t currentTick) const {
-    ModeHudInfo info;
-    info.winnerName = mLastWinnerName;
-    info.aborted = mLastAborted;
-    if (auto const* ffa = std::get_if<FreeForAllRules>(&mMode->rules)) {
-        info.soloScore = ffa->score(rp.uuid);
-        info.soloLeaderScore = ffa->leaderScore();
-        info.soloRank = 1;
-        auto addPlayer = [&](std::string const& uuid, RoomPlayer const& member) {
-            auto const score = ffa->score(uuid);
-            if (score > info.soloScore) ++info.soloRank;
-            if (score == info.soloLeaderScore && (info.soloLeaderName.empty() || member.name < info.soloLeaderName)) {
-                info.soloLeaderName = member.name;
-            }
-        };
-        for (auto const& [uuid, member] : mPlayers) addPlayer(uuid, member);
-        for (auto const& [uuid, member] : mDepartedPlayers) addPlayer(uuid, member);
-        info.bossProgress = matchProgress(currentTick);
-    } else if (auto const* dom = std::get_if<DominationRules>(&mMode->rules)) {
-        for (auto const& objective : dom->objectives()) {
-            if (!objective.enabled) continue;
-            std::string line = "§e" + std::string(toKey(objective.role)) + " §7· " + std::string(teamColor(objective.owner))
-                + (objective.owner == TeamId::None ? "中立" : std::string(toDisplayName(objective.owner)));
-            if (objective.contested) line += " §6争夺中";
-            else if (objective.capturingTeam != TeamId::None && objective.requiredTicks > 0) {
-                line += " " + std::string(teamColor(objective.capturingTeam)) + std::string(toDisplayName(objective.capturingTeam))
-                    + "占领 " + std::to_string(100 * objective.progressTicks / objective.requiredTicks) + "%";
-            }
-            info.detailLines.push_back(std::move(line));
-        }
-    } else if (auto const* search = std::get_if<SearchAndDestroyRules>(&mMode->rules)) {
+    net::HudMatchStatePacket hud;
+    hud.phase = static_cast<uint8_t>(phase);
+    hud.mode = static_cast<uint8_t>(mConfig.mode);
+    hud.roomCode = mHostConfig.roomCode;
+    hud.redScore = getRedScore();
+    hud.blueScore = getBlueScore();
+    hud.targetScore = mConfig.rules.targetScore;
+    hud.timeRemainingSec = getRemainingTimerSec(currentTick);
+    hud.playerTeam = static_cast<uint8_t>(rp.team);
+    hud.isSpectator = isSpectating;
+    nlohmann::json data = nlohmann::json::object();
+    auto const progress = [](uint64_t value, uint64_t total) {
+        return total ? std::clamp(static_cast<double>(value) / static_cast<double>(total), 0.0, 1.0) : 0.0;
+    };
+    if (search) {
         auto const& round = search->round();
-        info.detailLines.push_back("§7第 §f" + std::to_string(round.number) + " §7回合 · §f"
-            + std::string(rp.team == round.attackers ? "进攻" : "防守"));
-        if (round.phase == SearchRoundPhase::RoundEnded) {
-            info.detailLines.push_back("§7上回合结果: §f" + std::string(reasonText(round.reason)));
-            info.bossText = hasRequiredTeams() ? "§6回合间歇 · " + std::to_string(getRemainingTimerSec(currentTick)) + " 秒"
-                                               : "§6回合暂停 · 等待另一队玩家";
-        } else if (round.plantedSite) {
-            info.bossText = "§c炸弹已安装 · " + std::string(toKey(*round.plantedSite)) + " · "
-                + std::to_string(getRemainingTimerSec(currentTick)) + " 秒";
-        } else {
-            info.bossText = "§6爆破回合 · " + std::to_string(getRemainingTimerSec(currentTick)) + " 秒";
+        data = {{"roundNumber", round.number}, {"bombPlanted", round.plantedSite.has_value()}};
+        auto const locale = i18n::playerLocale(player);
+        if (round.plantedSite) {
+            auto const* site = *round.plantedSite == PointRole::BombSiteA ? "A" : "B";
+            data["bombSite"] = site;
+            data["label"] = i18n::trfLocale("hud.snd.bomb_timer", locale, site, hud.timeRemainingSec);
         }
-        if (round.interaction && round.interaction->team == rp.team) {
-            auto const& progress = *round.interaction;
-            info.detailLines.push_back(std::string(progress.kind == BombInteractionKind::Plant ? "§c安装" : "§a拆除")
-                + " §f" + std::string(toKey(progress.site)) + " · "
-                + std::to_string(progress.requiredTicks ? 100 * progress.progressTicks / progress.requiredTicks : 100) + "%");
+        if (round.interaction && (round.interaction->team == rp.team || rp.team == TeamId::Spectator)) {
+            auto const& op = *round.interaction;
+            auto const ratio = progress(op.progressTicks, op.requiredTicks);
+            data["progress"] = ratio;
+            data["label"] = i18n::trfLocale(op.kind == BombInteractionKind::Plant ? "hud.snd.plant_progress"
+                : "hud.snd.defuse_progress", locale, static_cast<int>(ratio * 100));
         }
-        info.bossProgress = matchProgress(currentTick);
+    } else if (auto const* dom = std::get_if<DominationRules>(&mMode->rules)) {
+        data["zones"] = nlohmann::json::array();
+        constexpr char const* names[]{"A", "B", "C"};
+        for (size_t i = 0; i < dom->objectives().size(); ++i) {
+            auto const& objective = dom->objectives()[i];
+            if (!objective.enabled) continue;
+            auto const faction = objective.capturingTeam == TeamId::None ? objective.owner : objective.capturingTeam;
+            auto const ratio = objective.capturingTeam == TeamId::None && objective.owner != TeamId::None
+                ? 1.0 : progress(objective.progressTicks, objective.requiredTicks);
+            data["zones"].push_back({{"id", names[i]}, {"team", faction == TeamId::None ? "neutral" : toString(faction)},
+                {"progress", ratio}, {"contested", objective.contested}});
+        }
+    } else if (auto const* ffa = std::get_if<FreeForAllRules>(&mMode->rules)) {
+        int const score = ffa->score(rp.uuid);
+        int const rank = rp.team == TeamId::Spectator ? 0 : 1 + static_cast<int>(std::ranges::count_if(mPlayers,
+            [&](auto const& member) { return ffa->score(member.first) > score; }));
+        data = {{"selfScore", score}, {"leaderScore", ffa->leaderScore()}, {"rank", rank}, {"total", mPlayers.size()}};
     }
-    return info;
+    if (phase == HudPhase::MatchEnd) {
+        auto const locale = i18n::playerLocale(player);
+        data["winnerName"] = mLastWinnerName;
+        data["mvpName"] = mLastMvpName;
+        data["winnerTeam"] = toString(mLastWinner);
+        data["endingTitle"] = endingTitle(locale);
+        data["endingReason"] = endingReason(locale);
+    }
+    hud.objectiveJson = data.dump();
+    (void)gateway.sendHudMatchState(player, hud);
+
+    net::ScoreboardSnapshotPacket board;
+    board.roomName = mConfig.displayName;
+    board.roomCode = hud.roomCode;
+    board.mode = hud.mode;
+    board.redScore = hud.redScore;
+    board.blueScore = hud.blueScore;
+    board.isRanked = isRanked();
+    std::vector<net::ScoreboardRowDto> rows;
+    for (auto const& [uuid, member] : mPlayers) {
+        rows.push_back({member.name, static_cast<uint8_t>(member.team), member.stats.kills, member.stats.deaths,
+            member.stats.assists, member.stats.headshots, member.stats.kills,
+            member.isBot ? 0 : gateway.getPlayerPingMs(uuid), member.isBot, member.alive, isHost(uuid), uuid == rp.uuid});
+    }
+    std::sort(rows.begin(), rows.end(), [](auto const& a, auto const& b) {
+        if (a.score != b.score) return a.score > b.score;
+        return a.name < b.name;
+    });
+    board.rowsJson = nlohmann::json(rows).dump();
+    (void)gateway.sendScoreboard(player, board);
+    if (isWaitingState(mState) || mState == RoomState::Countdown) {
+        (void)gateway.sendRoomState(player, net::RoomSyncKind::WaitingSnapshot, waitingSnapshot(rp.uuid));
+    }
 }
 
 int Room::getRedScore() const noexcept {
@@ -1525,57 +2008,6 @@ int Room::getRemainingTimerSec(uint64_t currentTick) const noexcept {
     case RoomState::Ending: return ticksToRemainingSeconds(remaining(mEndingRemainingTicks, currentTick, mStateEnteredTick));
     default: return 0;
     }
-}
-
-RoomBrowserEntryVm Room::toBrowserEntry(uint64_t currentTick) const {
-    std::string reason;
-    bool const joinable = canJoin(currentTick, reason);
-    return {mConfig.id, mConfig.displayName, mConfig.mode, mState, static_cast<int>(playerCount()), mConfig.maxPlayers,
-            joinable, joinable ? std::string(toDisplayName(mState)) : std::move(reason)};
-}
-
-WaitingHubVm Room::toWaitingHubVm(Player const& player, uint64_t currentTick) const {
-    WaitingHubVm vm{};
-    vm.roomId = mConfig.id;
-    vm.roomDisplayName = mConfig.displayName;
-    vm.mode = mConfig.mode;
-    vm.state = mState;
-    vm.redCount = countTeam(TeamId::Red);
-    vm.blueCount = countTeam(TeamId::Blue);
-    vm.maxPerTeam = mConfig.maxPlayers / 2;
-    vm.readyCount = countReady();
-    vm.totalCount = static_cast<int>(playerCount());
-    vm.timerSec = getRemainingTimerSec(currentTick);
-    auto const profile = DeviceDetector::getInstance().inspectPlayer(player);
-    vm.uiPref = profile.preference;
-    vm.effectiveMode = profile.effectiveMode;
-    if (auto const* rp = findPlayer(profile.uuid)) {
-        vm.team = rp->team;
-        vm.ready = rp->ready;
-        if (!rp->activeLoadoutRef.empty()) {
-            auto& armory = ArmoryManager::getInstance();
-            vm.activeLoadoutName = armory.getLoadoutDisplayName(profile.uuid, rp->activeLoadoutRef);
-            std::string kitId;
-            if (rp->activeLoadoutRef.starts_with("kit:")) kitId = rp->activeLoadoutRef.substr(4);
-            else if (auto slot = customSlot(rp->activeLoadoutRef)) {
-                if (auto loadout = armory.getPlayerLoadout(profile.uuid, *slot)) kitId = loadout->baseKitId;
-            }
-            if (!kitId.empty()) {
-                if (auto kit = armory.findKit(kitId); kit && kit->previewChestLoc) {
-                    vm.hasPreviewChest = true;
-                    vm.previewChestLoc = kit->previewChestLoc;
-                    vm.previewTitle = kit->displayName;
-                }
-            }
-        }
-    }
-    return vm;
-}
-
-TeamSelectVm Room::toTeamSelectVm(std::string const& uuid) const {
-    auto const* rp = findPlayer(uuid);
-    return {mConfig.id, mConfig.displayName, rp ? rp->team : TeamId::None, countTeam(TeamId::Red), countTeam(TeamId::Blue),
-            mConfig.maxPlayers / 2, mConfig.rules.enforceTeamBalance};
 }
 
 void Room::broadcastMessage(Level& level, std::string const& message) const {

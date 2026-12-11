@@ -2,8 +2,10 @@
 
 #include "core/Types.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
@@ -140,6 +142,13 @@ enum class PointRole : uint8_t {
     return "unconfigured";
 }
 
+[[nodiscard]] constexpr int respawnCooldownSeconds(uint64_t respawnAtTick, uint64_t currentTick) noexcept {
+    if (respawnAtTick <= currentTick) return 0;
+    auto const ticks = respawnAtTick - currentTick;
+    auto const seconds = ticks / 20 + (ticks % 20 != 0);
+    return static_cast<int>(std::min(seconds, static_cast<uint64_t>(std::numeric_limits<int>::max())));
+}
+
 [[nodiscard]] inline std::string_view toString(TeamId team) noexcept {
     switch (team) {
     case TeamId::None:
@@ -254,11 +263,13 @@ struct MatchRules {
     float jipMaxProgressRatio  = 0.75f;
     bool  enforceTeamBalance   = true;
     int   afkKickSec           = 45;
-    int   emptyTeamForfeitSec  = 15;
+    int   emptyTeamForfeitSec  = 0; // Immediate by default; a positive value opts into a rejoin grace period.
     int   assistWindowSec      = 5;
     bool  refillAmmoOnRespawn  = true;
     bool  bonusMagOnKill       = true;
     bool  equipTeamArmorMarker = true;
+    bool  allowExplosionDestroy = false;
+    bool  allowGlassBreak       = false;
 
     [[nodiscard]] bool operator==(MatchRules const&) const noexcept = default;
 };
@@ -313,11 +324,11 @@ struct RoomPlayer {
     std::string               pendingRespawnLoadout;
     bool                      ready                 = false;
     bool                      alive                 = false;
-    bool                      inGunsmithSandbox     = false;
     bool                      pendingHudSync        = false;
     uint64_t                  hudSyncAtTick         = 0;
     bool                      forcedByTimeout       = false;
     uint64_t                  respawnAtTick         = 0;
+    int                       lastRespawnCooldownSec = -1;
     uint64_t                  spawnProtectUntilTick = 0;
     uint64_t                  lastDamagedTick       = 0;
     uint64_t                  lastActiveTick        = 0;
@@ -326,7 +337,15 @@ struct RoomPlayer {
     uint64_t                  outOfBoundsSinceTick  = 0;
     PlayerMatchStats          stats;
     std::vector<DamageRecord> recentDamagers;
+    bool                      isBot = false;
+    int                       rewardKills = 0; // Never count Bot kills toward economy.
+    int                       rewardHeadshots = 0;
 };
+
+[[nodiscard]] constexpr bool canUseManualRespawn(RoomState state, GameModeType mode, RoomPlayer const* member) noexcept {
+    return state == RoomState::InGame && mode != GameModeType::SearchAndDestroy
+        && member && !member->alive && !member->isBot && member->respawnAtTick > 0;
+}
 
 [[nodiscard]] inline bool validateRoomParams(
     GameModeType mode,
@@ -497,6 +516,8 @@ inline void to_json(nlohmann::json& j, MatchRules const& r) {
         {"refillAmmoOnRespawn",  r.refillAmmoOnRespawn },
         {"bonusMagOnKill",       r.bonusMagOnKill      },
         {"equipTeamArmorMarker", r.equipTeamArmorMarker},
+        {"allowExplosionDestroy", r.allowExplosionDestroy},
+        {"allowGlassBreak",        r.allowGlassBreak       },
     };
 }
 
@@ -519,6 +540,8 @@ inline void from_json(nlohmann::json const& j, MatchRules& r) {
     detail::jsonReadValue(j, "refillAmmoOnRespawn", r.refillAmmoOnRespawn);
     detail::jsonReadValue(j, "bonusMagOnKill", r.bonusMagOnKill);
     detail::jsonReadValue(j, "equipTeamArmorMarker", r.equipTeamArmorMarker);
+    detail::jsonReadValue(j, "allowExplosionDestroy", r.allowExplosionDestroy);
+    detail::jsonReadValue(j, "allowGlassBreak", r.allowGlassBreak);
 }
 
 inline void to_json(nlohmann::json& j, RoomConfig const& rc) {

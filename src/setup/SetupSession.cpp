@@ -1,179 +1,66 @@
 #include "setup/SetupSession.h"
 
-#include "armory/TaczNbtCodec.h"
+#include "arena/PlayerStateReconciler.h"
 #include "core/Config.h"
-#include "core/Logger.h"
-#include "room/RoomManager.h"
-#include "setup/SetupVisualizer.h"
-#include "storage/PlayerSnapshotStore.h"
-#include "ui/UiRouter.h"
-
-#include "ll/api/form/CustomForm.h"
+#include "core/I18n.h"
+#include "items/FunctionalItems.h"
 #include "ll/api/service/Bedrock.h"
-#include "ll/api/thread/ServerThreadExecutor.h"
 #include "mc/platform/UUID.h"
-#include "mc/world/actor/player/Inventory.h"
+#include "mc/server/commands/CommandPermissionLevel.h"
 #include "mc/world/actor/player/Player.h"
-#include "mc/world/item/ItemStack.h"
 #include "mc/world/level/BlockPos.h"
 #include "mc/world/level/Level.h"
+#include "mc/world/level/GameType.h"
+#include "mc/world/level/dimension/DimensionType.h"
+#include "mc/world/phys/HitResult.h"
+#include "mc/world/phys/HitResultType.h"
+#include "net/ServerNetGateway.h"
+#include "room/RoomManager.h"
+#include "setup/SetupVisualizer.h"
 
+#include <algorithm>
 #include <array>
-#include <charconv>
-#include <cstdio>
-#include <optional>
-#include <span>
-#include <string_view>
-#include <utility>
-#include <variant>
+#include <chrono>
+#include <cmath>
+#include <fmt/format.h>
 
 namespace gamemod_tacz {
 namespace {
-
-constexpr std::string_view kToolGatherAuto = "setup_gather_auto";
-constexpr std::string_view kToolRedSpawn   = "setup_red_spawn";
-constexpr std::string_view kToolBlueSpawn  = "setup_blue_spawn";
-constexpr std::string_view kToolGatherOnly = "setup_gather_only";
-constexpr std::string_view kToolBounds     = "setup_bounds";
-constexpr std::string_view kToolExtension  = "setup_extension";
-constexpr std::string_view kToolUndo       = "setup_undo";
-constexpr std::string_view kToolParams     = "setup_params";
-constexpr float            kRemoveRadius   = 2.5f;
-
-constexpr std::array kDomObjectives{PointRole::CaptureA, PointRole::CaptureB, PointRole::CaptureC};
-constexpr std::array kSndObjectives{PointRole::BombSiteA, PointRole::BombSiteB};
-
-std::span<PointRole const> modeObjectives(GameModeType mode) {
-    if (mode == GameModeType::Domination) return kDomObjectives;
-    if (mode == GameModeType::SearchAndDestroy) return kSndObjectives;
-    return {};
+bool isOpPlayer(Player const& op) {
+    return op.isOperator() || op.getCommandPermissionLevel() >= CommandPermissionLevel::GameDirectors;
 }
-
-bool isObjective(PointRole role) {
-    return role == PointRole::CaptureA || role == PointRole::CaptureB || role == PointRole::CaptureC
-        || role == PointRole::BombSiteA || role == PointRole::BombSiteB;
+bool fail(std::string& error, std::string_view key) {
+    error = i18n::tr(key);
+    return false;
 }
-
-Location buildTargetLocation(Player const& op, BlockPos const* clickedBlock) {
-    Location loc = PlayerSnapshotStore::getPlayerLocation(op);
-    if (clickedBlock) {
-        loc.x = static_cast<float>(clickedBlock->x) + 0.5f;
-        loc.y = static_cast<float>(clickedBlock->y) + 1.0f;
-        loc.z = static_cast<float>(clickedBlock->z) + 0.5f;
+std::optional<BlockPos> raycastTargetedBlock(Player const& op, float reach = 12.0f) {
+    auto const hit = op.traceRay(reach, false, true);
+    if (hit.mType == HitResultType::Tile) return hit.mBlock;
+    return std::nullopt;
+}
+Location target(Player const& op, BlockPos const* block, bool bounds) {
+    auto loc = playerLocation(op);
+    if (block) {
+        loc.x = static_cast<float>(block->x) + (bounds ? 0.0f : 0.5f);
+        loc.y = static_cast<float>(block->y) + (bounds ? 0.0f : 1.0f);
+        loc.z = static_cast<float>(block->z) + (bounds ? 0.0f : 0.5f);
+    } else if (bounds) {
+        loc.x = std::floor(loc.x);
+        loc.y = std::floor(loc.y);
+        loc.z = std::floor(loc.z);
     }
     return loc;
 }
-
-std::optional<std::size_t> nearestPoint(std::vector<Location> const& points, Location const& ref) {
-    float bestDist = kRemoveRadius * kRemoveRadius;
-    std::optional<std::size_t> bestIndex;
-    for (std::size_t i = 0; i < points.size(); ++i) {
-        float const distance = points[i].distanceSqTo(ref);
-        if (distance <= bestDist) {
-            bestDist = distance;
-            bestIndex = i;
-        }
-    }
-    return bestIndex;
-}
-
-std::string_view trimField(std::string_view text) {
-    constexpr std::string_view spaces = " \t\r\n";
-    auto const start = text.find_first_not_of(spaces);
-    if (start == std::string_view::npos) return {};
-    return text.substr(start, text.find_last_not_of(spaces) - start + 1);
-}
-
-struct RoomIntField {
-    char const* key;
-    char const* label;
-    int RoomParamsEditVm::* value;
-};
-
-constexpr std::array kRoomIntFields{
-    RoomIntField{"maxPlayers", "最大人数", &RoomParamsEditVm::maxPlayers},
-    RoomIntField{"minPlayers", "最小开局人数", &RoomParamsEditVm::minPlayers},
-    RoomIntField{"countdownSec", "开局倒计时（秒）", &RoomParamsEditVm::countdownSec},
-    RoomIntField{"waitTimeoutSec", "等待超时（秒）", &RoomParamsEditVm::waitTimeoutSec},
-    RoomIntField{"targetScore", "目标分数（0 = 不限）", &RoomParamsEditVm::targetScore},
-    RoomIntField{"matchDurationSec", "对局时长（秒，0 = 不限）", &RoomParamsEditVm::matchDurationSec},
-    RoomIntField{"respawnDelaySec", "复活延时（秒）", &RoomParamsEditVm::respawnDelaySec},
-};
-
-using FormValues = ll::form::CustomFormResult::value_type;
-
-std::optional<std::string_view> readInput(FormValues const& values, char const* key) {
-    auto const it = values.find(key);
-    if (it == values.end()) return std::nullopt;
-    auto const* text = std::get_if<std::string>(&it->second);
-    if (!text) return std::nullopt;
-    return trimField(*text);
-}
-
-std::optional<bool> readToggle(FormValues const& values, char const* key) {
-    auto const it = values.find(key);
-    if (it == values.end()) return std::nullopt;
-    if (auto const* value = std::get_if<::uint64>(&it->second); value && *value <= 1) return *value == 1;
-    if (auto const* value = std::get_if<double>(&it->second); value && (*value == 0.0 || *value == 1.0)) {
-        return *value == 1.0;
-    }
-    return std::nullopt;
-}
-
-bool readRoomParams(FormValues const& values, RoomParamsEditVm& params, std::string& error) {
-    auto const name = readInput(values, "displayName");
-    if (!name || name->empty()) {
-        error = "房间显示名不能为空";
-        return false;
-    }
-    params.displayName = *name;
-    for (auto const& field : kRoomIntFields) {
-        auto const text = readInput(values, field.key);
-        if (text && !text->empty()) {
-            auto const end = text->data() + text->size();
-            auto const [ptr, ec] = std::from_chars(text->data(), end, params.*field.value);
-            if (ec == std::errc{} && ptr == end) continue;
-        }
-        error = std::string(field.label) + "必须是有效整数";
-        return false;
-    }
-    auto const friendlyFire = readToggle(values, "friendlyFire");
-    auto const allowJoinInProgress = readToggle(values, "allowJoinInProgress");
-    auto const enforceTeamBalance = readToggle(values, "enforceTeamBalance");
-    if (!friendlyFire || !allowJoinInProgress || !enforceTeamBalance) {
-        error = "房间规则开关数据无效";
-        return false;
-    }
-    params.friendlyFire = *friendlyFire;
-    params.allowJoinInProgress = *allowJoinInProgress;
-    params.enforceTeamBalance = *enforceTeamBalance;
-    return true;
-}
-
-void sendToolbarHelp(Player& op, GameModeType mode) {
-    if (mode == GameModeType::TeamDeathmatch) {
-        op.sendMessage("§7- 槽0 §e木棍§7: 依次点选集结区、红队和蓝队出生点");
+void syncBounds(RoomConfig& draft, std::optional<Location> const& a, std::optional<Location> const& b) {
+    if (a && b && a->dimension == b->dimension) {
+        draft.bounds = {true, a->dimension, a->x, a->y, a->z, b->x, b->y, b->z};
+        draft.bounds.normalize();
     } else {
-        op.sendMessage("§7- 槽0 §e木棍§7: 点选集结区");
+        draft.bounds = {};
     }
-    if (isTeamMode(mode)) {
-        op.sendMessage("§7- 槽1 §c红染料§7 / 槽2 §9蓝染料§7: 右键追加，潜行右键删除 2.5 格内最近出生点");
-    }
-    if (!modeObjectives(mode).empty()) {
-        op.sendMessage("§7- 槽4 §d目标工具§7: 右键设置当前点（初始 A），潜行右键切换目标");
-    } else if (mode == GameModeType::FreeForAll) {
-        op.sendMessage("§7- 槽4 §a中立出生点工具§7: 右键追加，潜行右键删除 2.5 格内最近出生点");
-    }
-    op.sendMessage("§7- 槽3 §6木斧§7: 两次右键框选边界 | 槽5 §b信标§7: 重设集结区 | 槽7 §c撤销§7 | 槽8 §a设置并保存");
-    op.sendMessage("§7- 可输入 §e/game save §7保存，或 §e/game cancel §7放弃。");
 }
-
-std::string formatLocBrief(Location const& loc) {
-    char buf[96]{};
-    std::snprintf(buf, sizeof(buf), "Dim%d (%.1f, %.1f, %.1f) yaw=%.0f", loc.dimension, loc.x, loc.y, loc.z, loc.yaw);
-    return std::string(buf);
-}
-
+constexpr std::array kCapture{PointRole::CaptureA, PointRole::CaptureB, PointRole::CaptureC};
+constexpr std::array kBomb{PointRole::BombSiteA, PointRole::BombSiteB};
 } // namespace
 
 SetupSessionManager& SetupSessionManager::getInstance() {
@@ -181,570 +68,514 @@ SetupSessionManager& SetupSessionManager::getInstance() {
     return instance;
 }
 
-bool SetupSessionManager::isInSetup(std::string const& opUuid) const { return mSessions.contains(opUuid); }
+bool SetupSessionManager::isInSetup(std::string const& uuid) const { return mSessions.contains(uuid); }
 
-bool SetupSessionManager::isRoomBeingEdited(std::string const& roomId) const {
-    for (auto const& [uuid, sess] : mSessions) {
-        if (sess.draft.id == roomId) return true;
-    }
-    return false;
+nlohmann::json SetupSessionManager::activeSessionSnapshot(std::string const& uuid) const {
+    auto const it = mSessions.find(uuid);
+    if (it == mSessions.end()) return {{"active", false}};
+    auto const& s = it->second;
+    auto fmtPoint = [](std::optional<Location> const& p) -> nlohmann::json {
+        if (!p) return nullptr;
+        return {{"x", static_cast<int>(std::floor(p->x))}, {"y", static_cast<int>(std::floor(p->y))},
+                {"z", static_cast<int>(std::floor(p->z))}, {"dim", p->dimension}};
+    };
+    return {
+        {"active", true},
+        {"lobby", s.lobby},
+        {"loading", s.editSlot && !s.editReady},
+        {"id", s.draft.id},
+        {"displayName", s.draft.displayName},
+        {"modes", s.modes},
+        {"cornerA", fmtPoint(s.cornerA)},
+        {"cornerB", fmtPoint(s.cornerB)},
+        {"boundsReady", s.draft.bounds.enabled},
+        {"sizeX", s.draft.bounds.enabled ? static_cast<int>(s.draft.bounds.maxX - s.draft.bounds.minX + 1) : 0},
+        {"sizeY", s.draft.bounds.enabled ? static_cast<int>(s.draft.bounds.maxY - s.draft.bounds.minY + 1) : 0},
+        {"sizeZ", s.draft.bounds.enabled ? static_cast<int>(s.draft.bounds.maxZ - s.draft.bounds.minZ + 1) : 0},
+        {"hasGather", s.draft.gatherPoint.has_value()},
+        {"redCount", static_cast<int>(s.draft.getRolePoints(PointRole::RedSpawn).size())},
+        {"blueCount", static_cast<int>(s.draft.getRolePoints(PointRole::BlueSpawn).size())},
+        {"ffaCount", static_cast<int>(s.draft.getRolePoints(PointRole::NeutralSpawn).size())},
+        {"objectiveCount", static_cast<int>(s.draft.getRolePoints(PointRole::CaptureA).size()
+            + s.draft.getRolePoints(PointRole::CaptureB).size()
+            + s.draft.getRolePoints(PointRole::CaptureC).size()
+            + s.draft.getRolePoints(PointRole::BombSiteA).size()
+            + s.draft.getRolePoints(PointRole::BombSiteB).size())},
+    };
 }
 
-std::optional<RoomConfig> SetupSessionManager::getDraft(std::string const& opUuid) const {
-    auto it = mSessions.find(opUuid);
-    if (it == mSessions.end()) return std::nullopt;
-    return it->second.draft;
-}
-
-bool SetupSessionManager::startNew(
-    Player&            op,
-    GameModeType       mode,
-    std::string const& roomName,
-    int                maxPlayers,
-    int                minPlayers,
-    int                countdownSec,
-    int                waitTimeoutSec,
-    std::string&       outError
-) {
-    outError.clear();
-    if (roomName.empty()) {
-        outError = "房间名称不能为空";
-        return false;
+bool SetupSessionManager::begin(Player& op, Session session, std::string& error) {
+    auto const uuid = op.getUuid().asString();
+    if (!isOpPlayer(op)) return fail(error, "cmd.error.op_required");
+    if (isInSetup(uuid) || RoomManager::getInstance().findPlayerRoom(uuid)) return fail(error, "cmd.error.occupied");
+    if (std::ranges::any_of(mSessions, [&](auto const& item) { return item.second.draft.id == session.draft.id; })) {
+        return fail(error, "cmd.error.room_editing");
     }
-    if (!validateRoomParams(mode, maxPlayers, minPlayers, countdownSec, waitTimeoutSec, outError)) {
-        return false;
+    session.name = op.getRealName();
+    if (session.draft.bounds.enabled) {
+        session.cornerA = Location{session.draft.bounds.dimension, session.draft.bounds.minX, session.draft.bounds.minY, session.draft.bounds.minZ};
+        session.cornerB = Location{session.draft.bounds.dimension, session.draft.bounds.maxX, session.draft.bounds.maxY, session.draft.bounds.maxZ};
     }
-
-    auto const opUuid = op.getUuid().asString();
-    if (mSessions.contains(opUuid)) {
-        outError = "你已经在选点模式中，请先输入 /game save 保存或 /game cancel 取消";
-        return false;
-    }
-
-    if (!PlayerSnapshotStore::getInstance().captureAndSave(op, "setup", roomName, outError)) {
-        return false;
-    }
-
-    auto const& defs = ConfigManager::getInstance().get().defaults;
-
-    SetupDraftSession sess{};
-    sess.opUuid                          = opUuid;
-    sess.opName                          = op.getRealName();
-    sess.isEditingExisting               = false;
-    sess.draft.id                        = roomName;
-    sess.draft.displayName               = roomName;
-    sess.draft.mode                      = mode;
-    sess.draft.maxPlayers                = maxPlayers;
-    sess.draft.minPlayers                = minPlayers;
-    sess.draft.countdownSec              = countdownSec;
-    sess.draft.waitTimeoutSec            = waitTimeoutSec;
-    sess.draft.enabled                   = true;
-    sess.draft.rules.targetScore         = mode == GameModeType::SearchAndDestroy ? 4 : defs.targetScore;
-    sess.draft.rules.matchDurationSec    = defs.matchDurationSec;
-    sess.draft.rules.endingDurationSec   = defs.endingDurationSec;
-    sess.draft.rules.respawnDelaySec     = defs.respawnDelaySec;
-    sess.draft.rules.spawnProtectionSec  = defs.spawnProtectionSec;
-    sess.draft.rules.regenDelaySec       = defs.regenDelaySec;
-    sess.draft.rules.regenHpPerSec       = defs.regenHpPerSec;
-    sess.draft.rules.friendlyFire        = defs.friendlyFire;
-    sess.draft.rules.allowJoinInProgress = defs.allowJoinInProgress;
-    sess.draft.rules.enforceTeamBalance  = defs.enforceTeamBalance;
-
-    mSessions[opUuid] = std::move(sess);
-    equipSetupToolbar(op, mode);
-
-    op.sendMessage("§a[GameMOD] §f已进入房间 §e" + roomName + " §f的选点模式！");
-    sendToolbarHelp(op, mode);
+    auto const it = mSessions.emplace(uuid, std::move(session)).first;
+    (void)net::ServerNetGateway::getInstance().sendOpenScreen(op, net::ScreenKind::CloseAll);
+    equipSetupHotbar(op);
+    refresh(uuid, it->second);
     return true;
 }
 
-bool SetupSessionManager::startEdit(Player& op, RoomConfig const& existing, std::string& outError) {
-    outError.clear();
-    auto const opUuid = op.getUuid().asString();
-    if (mSessions.contains(opUuid)) {
-        outError = "你已经在选点模式中，请先 /game save 或 /game cancel";
+bool SetupSessionManager::startTemplate(Player& op, std::string id, std::string name,
+                                        std::vector<std::string> modes, std::string& error) {
+    auto& rooms = RoomManager::getInstance();
+    if (!arena_detail::isTemplateId(id) || id.size() > 64 || name.empty() || name.size() > 128 || modes.empty()) {
+        return fail(error, "cmd.error.failed");
+    }
+    if (rooms.templates().getTemplate(id)) {
+        error = i18n::trf("cmd.game.template.already_exists", id);
         return false;
     }
-
-    if (!PlayerSnapshotStore::getInstance().captureAndSave(op, "setup", existing.id, outError)) {
-        return false;
+    if (std::ranges::any_of(mPending, [&](auto const& pending) { return pending.id == id; })) return fail(error, "cmd.error.room_editing");
+    Session session;
+    session.draft.id = std::move(id);
+    session.draft.displayName = std::move(name);
+    session.draft.maxPlayers = std::clamp(ConfigManager::getInstance().get().defaults.maxPlayers, 2, 64);
+    for (auto const& value : modes) {
+        auto const mode = parseGameMode(value);
+        if (!mode) return fail(error, "cmd.error.invalid_mode");
+        auto const code = toModeCode(*mode);
+        if (std::ranges::find(session.modes, code) == session.modes.end()) session.modes.emplace_back(code);
     }
-
-    SetupDraftSession sess{};
-    sess.opUuid            = opUuid;
-    sess.opName            = op.getRealName();
-    sess.isEditingExisting = true;
-    sess.draft             = existing;
-
-    auto& stored = (mSessions[opUuid] = std::move(sess));
-    equipSetupToolbar(op, stored.draft.mode);
-    refreshVisuals(stored);
-
-    op.sendMessage("§a[GameMOD] §f已加载房间 §e" + existing.displayName + " §f进入编辑模式，原有点位已显示为 3D 标记。");
-    sendToolbarHelp(op, stored.draft.mode);
-    return true;
+    session.draft.mode = *parseGameMode(session.modes.front());
+    return begin(op, std::move(session), error);
 }
 
-void SetupSessionManager::equipSetupToolbar(Player& op, GameModeType mode) const {
-    PlayerSnapshotStore::clearPlayerInventory(op);
-    auto& inv = op.getInventory();
-    auto const put = [&](int slot, std::string_view item, std::string_view title,
-                         std::vector<std::string> const& lore, std::string_view action) {
-        inv.setItem(slot, TaczNbtCodec::createTaggedUtilityItem(
-            std::string(item), std::string(title), lore, std::string(TaczNbtCodec::kActionTagKey), std::string(action), true
-        ));
-    };
-
-    if (mode == GameModeType::TeamDeathmatch) {
-        put(0, "minecraft:stick", "§e选点木棍 §7(集结区→红队→蓝队)",
-            {"§7右键方块或空气依次设置：", "§e1.集结区 §7-> §c2.红队点 §7-> §93.蓝队点"}, kToolGatherAuto);
-    } else {
-        put(0, "minecraft:stick", "§e集结区选点木棍", {"§7右键设置集结区坐标与朝向"}, kToolGatherOnly);
-    }
-    if (isTeamMode(mode)) {
-        put(1, "minecraft:red_dye", "§c红队出生点工具",
-            {"§7右键: 追加红队复活点", "§7潜行右键: 删除 2.5 格内最近红队点"}, kToolRedSpawn);
-        put(2, "minecraft:blue_dye", "§9蓝队出生点工具",
-            {"§7右键: 追加蓝队复活点", "§7潜行右键: 删除 2.5 格内最近蓝队点"}, kToolBlueSpawn);
-    }
-    put(3, "minecraft:wooden_axe", "§6战场边界框选工具 (可选)",
-        {"§7右键第 1 次选角点 1，右键第 2 次选角点 2"}, kToolBounds);
-    if (mode == GameModeType::Domination) {
-        put(4, "minecraft:blaze_rod", "§d据点标记工具 A/B/C",
-            {"§7右键设置或覆盖当前据点（初始 A）", "§7潜行右键循环 A → B → C"}, kToolExtension);
-    } else if (mode == GameModeType::SearchAndDestroy) {
-        put(4, "minecraft:blaze_rod", "§6爆破点标记工具 A/B",
-            {"§7右键设置或覆盖当前爆破点（初始 A）", "§7潜行右键切换 A / B"}, kToolExtension);
-    } else if (mode == GameModeType::FreeForAll) {
-        put(4, "minecraft:lime_dye", "§a中立出生点工具",
-            {"§7右键: 追加中立复活点", "§7潜行右键: 删除 2.5 格内最近中立点"}, kToolExtension);
-    }
-    put(5, "minecraft:beacon", "§b重设集结区传送点", {"§7右键设置或覆盖当前集结区坐标与朝向"}, kToolGatherOnly);
-    put(7, "minecraft:barrier", "§c撤销上一步编辑", {"§7右键撤回最近一次选点或参数改动"}, kToolUndo);
-    put(8, "minecraft:emerald", "§a房间设置并保存",
-        {"§7右键打开房间参数表单", "§7提交表单会校验并保存房间"}, kToolParams);
-    op.refreshInventory();
-}
-
-bool SetupSessionManager::handleBlockInteract(Player& op, BlockPos const& blockPos, uint64_t currentTick) {
-    return handleToolAction(op, &blockPos, currentTick);
-}
-
-bool SetupSessionManager::handleBlockAttack(Player& op, BlockPos const& blockPos, uint64_t currentTick) {
-    return handleToolAction(op, &blockPos, currentTick, true);
-}
-
-bool SetupSessionManager::handleItemUse(Player& op, uint64_t currentTick) {
-    return handleToolAction(op, nullptr, currentTick);
-}
-
-bool SetupSessionManager::handleToolAction(Player& op, BlockPos const* clickedBlock, uint64_t currentTick, bool leftClick) {
-    auto const it = mSessions.find(op.getUuid().asString());
-    if (it == mSessions.end()) return false;
-    auto& sess = it->second;
-
-    static std::string const key(TaczNbtCodec::kActionTagKey);
-    auto const tag = TaczNbtCodec::readCustomTag(op.getSelectedItem(), key);
-    if (!tag || !tag->starts_with("setup_") || (leftClick && *tag != kToolBounds)) return false;
-    if (!op.isOperator()) return true;
-    std::string_view const action = *tag;
-
-    if (sess.lastToolUseTick && currentTick >= *sess.lastToolUseTick && currentTick - *sess.lastToolUseTick < 3) {
-        return true;
-    }
-    sess.lastToolUseTick = currentTick;
-
-    Location const target   = buildTargetLocation(op, clickedBlock);
-    bool const     sneaking = op.isSneaking();
-
-    if (action == kToolGatherAuto && sess.draft.mode == GameModeType::TeamDeathmatch) {
-        pushUndo(sess);
-        if (!sess.draft.gatherPoint.has_value()) {
-            sess.draft.gatherPoint = target;
-            op.sendMessage("§e[选点] §f已设置 §e集结区传送点§f: " + formatLocBrief(target));
-            op.sendMessage("§7下一步：再次点击设置 §c红队出生点§7，或切换槽1/槽2批量添加多复活点。");
-        } else if (sess.draft.getRolePoints(PointRole::RedSpawn).empty()) {
-            sess.draft.rolePoints[PointRole::RedSpawn].push_back(target);
-            op.sendMessage("§e[选点] §f已设置 §c红队出生点 #1§f: " + formatLocBrief(target));
-            op.sendMessage("§7下一步：再次点击设置 §9蓝队出生点§7。");
-        } else if (sess.draft.getRolePoints(PointRole::BlueSpawn).empty()) {
-            sess.draft.rolePoints[PointRole::BlueSpawn].push_back(target);
-            op.sendMessage("§e[选点] §f已设置 §9蓝队出生点 #1§f: " + formatLocBrief(target));
-            op.sendMessage("§a基础点位已齐全！可继续用槽1/槽2追加复活点，或输入 §e/game save §a保存上线。");
-        } else {
-            sess.draft.gatherPoint = target;
-            op.sendMessage("§e[选点] §f已更新 §e集结区传送点§f: " + formatLocBrief(target));
-        }
-        refreshVisuals(sess);
-        return true;
-    }
-
-    if (action == kToolGatherOnly) {
-        pushUndo(sess);
-        sess.draft.gatherPoint = target;
-        op.sendMessage("§e[选点] §f已设置 §e集结区传送点§f: " + formatLocBrief(target));
-        refreshVisuals(sess);
-        return true;
-    }
-
-    auto const editSpawn = [&](PointRole role, std::string const& roleName) {
-        if (sneaking) {
-            auto const index = nearestPoint(sess.draft.getRolePoints(role), target);
-            if (!index) {
-                op.sendMessage("§7[选点] 2.5 格内未找到 " + roleName + "§7。");
-                return;
-            }
-            pushUndo(sess);
-            auto& points = sess.draft.rolePoints.at(role);
-            Location const removed = points[*index];
-            points.erase(points.begin() + static_cast<std::ptrdiff_t>(*index));
-            op.sendMessage("§e[选点] §f已移除 " + roleName + "§f: " + formatLocBrief(removed)
-                           + " §7(剩余 " + std::to_string(points.size()) + " 个)");
-        } else {
-            pushUndo(sess);
-            auto& points = sess.draft.rolePoints[role];
-            points.push_back(target);
-            op.sendMessage("§e[选点] §f已追加 " + roleName + " #" + std::to_string(points.size()) + "§f: "
-                           + formatLocBrief(target));
-        }
-        refreshVisuals(sess);
-    };
-    if (isTeamMode(sess.draft.mode)) {
-        if (action == kToolRedSpawn) {
-            editSpawn(PointRole::RedSpawn, "§c红队出生点");
-            return true;
-        }
-        if (action == kToolBlueSpawn) {
-            editSpawn(PointRole::BlueSpawn, "§9蓝队出生点");
-            return true;
-        }
-    }
-
-    if (action == kToolExtension) {
-        auto const roles = modeObjectives(sess.draft.mode);
-        if (!roles.empty()) {
-            if (sneaking) sess.objectiveIndex = (sess.objectiveIndex + 1) % roles.size();
-            PointRole const role = roles[sess.objectiveIndex];
-            std::string const name(pointRoleLabel(role));
-            if (sneaking) {
-                op.sendMessage("§e[选点] §f当前目标已切换为 §d" + name + "§f，右键设置或覆盖。");
-            } else {
-                pushUndo(sess);
-                sess.draft.rolePoints[role] = {target};
-                op.sendMessage("§e[选点] §f已设置 §d" + name + "§f: " + formatLocBrief(target));
-                refreshVisuals(sess);
-            }
-        } else if (sess.draft.mode == GameModeType::FreeForAll) {
-            editSpawn(PointRole::NeutralSpawn, "§a中立出生点");
-        }
-        return true;
-    }
-
-    if (action == kToolBounds) {
-        if (leftClick || !sess.pendingBoundsCorner1) {
-            pushUndo(sess);
-            sess.pendingBoundsCorner1 = target;
-            op.sendMessage("§6[选点] §f已选定战场边界角点 1: " + formatLocBrief(target) + " §7(右键选定角点 2)");
-        } else {
-            Location const c1 = *sess.pendingBoundsCorner1;
-            if (c1.dimension != target.dimension) {
-                op.sendMessage("§c[选点] 边界两角点必须在同一维度。请回到角点 1 的维度，或撤销后重选。");
-                return true;
-            }
-            pushUndo(sess);
-            sess.draft.bounds.enabled   = true;
-            sess.draft.bounds.dimension = c1.dimension;
-            sess.draft.bounds.minX      = c1.x;
-            sess.draft.bounds.minY      = c1.y;
-            sess.draft.bounds.minZ      = c1.z;
-            sess.draft.bounds.maxX      = target.x;
-            sess.draft.bounds.maxY      = target.y;
-            sess.draft.bounds.maxZ      = target.z;
-            sess.draft.bounds.normalize();
-            sess.pendingBoundsCorner1.reset();
-            op.sendMessage("§6[选点] §f战场边界已设置 (Dim" + std::to_string(sess.draft.bounds.dimension) + ")");
-        }
-        refreshVisuals(sess);
-        return true;
-    }
-
-    if (action == kToolUndo) {
-        std::string err;
-        if (undo(op, err)) {
-            op.sendMessage("§a[选点] §f已撤销上一步操作。");
-        } else {
-            op.sendMessage("§7[选点] " + err);
-        }
-        return true;
-    }
-
-    if (action == kToolParams) {
-        openSettingsForm(op, sess);
-        return true;
-    }
-
-    return false;
-}
-
-void SetupSessionManager::openSettingsForm(Player& op, SetupDraftSession& sess) {
-    // Allocate globally across sessions, not from the session object that can be erased and rebuilt.
-    if (++mNextParamsFormToken == 0) ++mNextParamsFormToken;
-    uint64_t const token = mNextParamsFormToken;
-    sess.paramsFormToken = token;
-    RoomParamsEditVm const vm{
-        .roomId = sess.draft.id,
-        .displayName = sess.draft.displayName,
-        .maxPlayers = sess.draft.maxPlayers,
-        .minPlayers = sess.draft.minPlayers,
-        .countdownSec = sess.draft.countdownSec,
-        .waitTimeoutSec = sess.draft.waitTimeoutSec,
-        .targetScore = sess.draft.rules.targetScore,
-        .matchDurationSec = sess.draft.rules.matchDurationSec,
-        .respawnDelaySec = sess.draft.rules.respawnDelaySec,
-        .friendlyFire = sess.draft.rules.friendlyFire,
-        .allowJoinInProgress = sess.draft.rules.allowJoinInProgress,
-        .enforceTeamBalance = sess.draft.rules.enforceTeamBalance,
-    };
-    auto const uuid = sess.opUuid;
-    ll::form::CustomForm form("房间设置 · " + std::string(toModeShortName(sess.draft.mode)) + " · " + vm.roomId);
-    form.setSubmitButton("校验并保存");
-    form.appendInput("displayName", "房间显示名", "房间显示名", vm.displayName);
-    for (auto const& field : kRoomIntFields) {
-        char const* label = field.label;
-        if (sess.draft.mode == GameModeType::SearchAndDestroy && field.value == &RoomParamsEditVm::targetScore) {
-            label = "获胜所需回合数（0 = 不限）";
-        }
-        form.appendInput(field.key, label, "整数", std::to_string(vm.*field.value));
-    }
-    form.appendToggle("friendlyFire", "允许友军伤害", vm.friendlyFire);
-    form.appendToggle("allowJoinInProgress", "允许中途加入", vm.allowJoinInProgress);
-    form.appendToggle("enforceTeamBalance", "启用队伍平衡", vm.enforceTeamBalance);
-
-    UiRouter::getInstance().closeAllUi(op);
-    form.sendTo(op, [this, uuid, roomId = vm.roomId, token](
-                        Player& sender, ll::form::CustomFormResult const& result, ll::form::FormCancelReason
-                    ) {
-        auto const responder = sender.getUuid();
-        if (responder.asString() != uuid) return;
-        // The SDK calls this from form packet dispatch. Resolve the player again once on the server thread.
-        ll::thread::ServerThreadExecutor::getDefault().execute([this, uuid, responder, roomId, token, result] {
-            auto const it = mSessions.find(uuid);
-            if (it == mSessions.end() || it->second.paramsFormToken != token) return;
-            auto level = ll::service::getLevel();
-            Player* player = level ? level->getPlayer(responder) : nullptr;
-            if (!result || !player || !player->isOperator()) {
-                it->second.paramsFormToken = 0;
-                return;
-            }
-
-            // Valid settings remain in the draft if save fails, so missing points can be fixed.
-            RoomParamsEditVm updated{};
-            updated.roomId = roomId;
-            std::string error;
-            if (!readRoomParams(*result, updated, error)) {
-                it->second.paramsFormToken = 0;
-                player->sendMessage("§c[选点] " + error + "。请重新打开槽 8 设置。");
-                return;
-            }
-            if (!applyParamsEdit(*player, updated, error, token)) {
-                player->sendMessage("§c[选点] " + error + "。请重新打开槽 8 设置。");
-                return;
-            }
-            std::vector<std::string> warnings;
-            if (!save(
-                    *player,
-                    [](RoomConfig const& config, std::string& why) {
-                        return RoomManager::getInstance().commitRoom(config, why);
-                    },
-                    error,
-                    warnings
-                )) {
-                player->sendMessage("§c[选点] 保存失败：" + error + " §7（参数已留在草稿中，可修正后重试或撤销。）");
-                return;
-            }
-            player->sendMessage("§a[GameMOD] 已保存房间 §e" + roomId);
-            for (auto const& warning : warnings) player->sendMessage("§e[提醒] §f" + warning);
-        });
+bool SetupSessionManager::isEditingTemplate(std::string_view id) const {
+    return std::ranges::any_of(mSessions, [&](auto const& entry) {
+        return entry.second.editSlot && detail::toAsciiLower(entry.second.draft.id) == detail::toAsciiLower(id);
+    }) || std::ranges::any_of(mPending, [&](auto const& job) {
+        return job.replacing && detail::toAsciiLower(job.id) == detail::toAsciiLower(id);
     });
 }
 
-bool SetupSessionManager::setPointManual(Player& op, PointRole role, Location const& loc, std::string& outError) {
-    outError.clear();
-    auto const opUuid = op.getUuid().asString();
-    auto       it     = mSessions.find(opUuid);
-    if (it == mSessions.end()) {
-        outError = "当前未处于选点模式，请先执行 /game new 或 /game edit";
-        return false;
+namespace {
+bool inEditSlot(ArenaSlot const& slot, BlockLocation const& pos) {
+    return pos.dimension == slot.dimensionId && pos.x >= slot.originX && pos.x < slot.originX + slot.sizeX
+        && pos.y >= slot.originY && pos.y < slot.originY + slot.sizeY && pos.z >= slot.originZ && pos.z < slot.originZ + slot.sizeZ;
+}
+} // namespace
+
+bool SetupSessionManager::hasEditReservation(std::string const& uuid) const {
+    auto const it = mSessions.find(uuid);
+    return it != mSessions.end() && it->second.editSlot.has_value();
+}
+
+bool SetupSessionManager::canEditBlock(std::string const& uuid, BlockLocation const& location) const {
+    auto const it = mSessions.find(uuid);
+    return it != mSessions.end() && it->second.editSlot && it->second.editReady && inEditSlot(*it->second.editSlot, location);
+}
+
+bool SetupSessionManager::startEditTemplate(Player& op, std::string const& templateId, std::string& error) {
+    auto& rooms = RoomManager::getInstance();
+    auto const uuid = op.getUuid().asString();
+    if (!isOpPlayer(op)) return fail(error, "cmd.error.op_required");
+    if (isInSetup(uuid) || rooms.findPlayerRoom(uuid)) return fail(error, "cmd.error.occupied");
+    auto const meta = rooms.templates().getTemplate(templateId);
+    auto const path = rooms.templates().sgpkPath(templateId);
+    if (!meta || !path) { error = i18n::trf("cmd.game.template.not_found", templateId); return false; }
+    if (isEditingTemplate(meta->id)) return fail(error, "cmd.error.room_editing");
+    auto const slot = rooms.reserveTemplateEdit(*meta, error);
+    if (!slot) return false;
+
+    Session session;
+    session.name = op.getRealName();
+    session.editSlot = *slot;
+    session.maintenance = meta->maintenance;
+    session.modes = meta->supportedModes;
+    auto& draft = session.draft;
+    draft.id = meta->id;
+    draft.displayName = meta->displayName;
+    draft.maxPlayers = meta->maxPlayers;
+    draft.mode = *parseGameMode(session.modes.front());
+    draft.rules.allowExplosionDestroy = meta->allowExplosionDestroy;
+    draft.rules.allowGlassBreak = meta->allowGlassBreak;
+    auto point = [&](TemplatePoint const& p) {
+        return Location{slot->dimensionId, static_cast<float>(slot->originX) + p.x,
+            static_cast<float>(slot->originY) + p.y, static_cast<float>(slot->originZ) + p.z, p.yaw, p.pitch};
+    };
+    session.cornerA = point({0, 0, 0, 0, 0});
+    session.cornerB = point({static_cast<float>(slot->sizeX - 1), static_cast<float>(slot->sizeY - 1),
+                             static_cast<float>(slot->sizeZ - 1), 0, 0});
+    syncBounds(draft, session.cornerA, session.cornerB);
+    draft.gatherPoint = point(meta->gatherRel);
+    auto copy = [&](PointRole role, std::vector<TemplatePoint> const& points) {
+        auto& out = draft.rolePoints[role];
+        for (auto const& p : points) out.push_back(point(p));
+    };
+    copy(PointRole::RedSpawn, meta->redSpawnsRel);
+    copy(PointRole::BlueSpawn, meta->blueSpawnsRel);
+    copy(PointRole::NeutralSpawn, meta->ffaSpawnsRel);
+    bool const dom = std::ranges::find(session.modes, "dom") != session.modes.end();
+    for (std::size_t i = 0; i < meta->objectivePointsRel.size() && i < kCapture.size(); ++i) {
+        auto const role = dom || i >= kBomb.size() ? kCapture[i] : kBomb[i];
+        draft.rolePoints[role] = {point(meta->objectivePointsRel[i])};
     }
-    auto& sess = it->second;
-    pushUndo(sess);
-    if (role == PointRole::Gather) {
-        sess.draft.gatherPoint = loc;
-    } else if (isObjective(role)) {
-        sess.draft.rolePoints[role] = {loc};
-    } else {
-        sess.draft.rolePoints[role].push_back(loc);
-    }
-    refreshVisuals(sess);
+    auto& stored = mSessions.emplace(uuid, std::move(session)).first->second;
+    stored.editWorldMayBeModified = std::make_shared<bool>(false);
+    stored.editTask = rooms.mapQueue().enqueueEditPlace(*slot, *path, stored.editWorldMayBeModified,
+        [slotId = slot->slotId] { return RoomManager::getInstance().slots().markEditWritable(slotId); },
+        [this, uuid, reservation = slot->roomId](bool ok, std::string const& message) {
+        auto const it = mSessions.find(uuid);
+        if (it == mSessions.end() || !it->second.editSlot || it->second.editSlot->roomId != reservation) return;
+        auto& live = it->second;
+        live.editTask = 0;
+        auto level = ll::service::getLevel();
+        auto const id = mce::UUID::tryFromString(uuid);
+        auto* editor = level && id ? level->getPlayer(*id) : nullptr;
+        if (!ok || !editor || !isOpPlayer(*editor)) {
+            if (editor && !ok) editor->sendMessage(i18n::trfLocale("setup.edit.failed", i18n::playerLocale(*editor), message));
+            onPlayerDisconnect(uuid);
+            return;
+        }
+        live.editReady = true;
+        editor->setPlayerGameType(GameType::Creative);
+        teleportPlayer(*editor, *live.draft.gatherPoint);
+        equipSetupHotbar(*editor);
+        refresh(uuid, live);
+        editor->sendMessage(i18n::tr("setup.edit.ready", i18n::playerLocale(*editor)));
+    });
+    if (!stored.editTask) { onPlayerDisconnect(uuid); return fail(error, "setup.edit.unsafe_area"); }
+    (void)net::ServerNetGateway::getInstance().sendOpenScreen(op, net::ScreenKind::CloseAll);
+    op.sendMessage(i18n::tr("setup.edit.loading", i18n::playerLocale(op)));
     return true;
 }
 
-bool SetupSessionManager::undo(Player& op, std::string& outError) {
-    outError.clear();
-    auto const opUuid = op.getUuid().asString();
-    auto       it     = mSessions.find(opUuid);
-    if (it == mSessions.end()) {
-        outError = "当前未处于选点模式";
-        return false;
-    }
-    auto& sess = it->second;
-    if (sess.undoStack.empty()) {
-        outError = "没有可撤销的操作";
-        return false;
-    }
-    auto& last = sess.undoStack.back();
-    sess.pendingBoundsCorner1 = last.pendingBoundsCorner1;
-    sess.draft = std::move(last.draft);
-    sess.undoStack.pop_back();
-    refreshVisuals(sess);
-    return true;
+bool SetupSessionManager::startLobby(Player& op, std::string& error) {
+    auto const& cfg = ConfigManager::getInstance().get();
+    Session session;
+    session.lobby = true;
+    session.draft.id = "$lobby";
+    session.draft.displayName = "大厅";
+    session.draft.bounds = cfg.lobbyBounds;
+    session.draft.gatherPoint = cfg.globalLobby.configured ? cfg.globalLobby.spawn : playerLocation(op);
+    return begin(op, std::move(session), error);
 }
 
-bool SetupSessionManager::applyParamsEdit(
-    Player& op, RoomParamsEditVm const& vm, std::string& outError, uint64_t formToken
-) {
-    outError.clear();
+bool SetupSessionManager::handleBlockInteract(Player& op, BlockPos const& pos, uint64_t tick) {
     auto const it = mSessions.find(op.getUuid().asString());
-    if (!op.isOperator() || it == mSessions.end() || formToken == 0 || it->second.paramsFormToken != formToken
-        || it->second.draft.id != vm.roomId) {
-        outError = "此选点表单已失效";
-        return false;
-    }
-    auto& sess = it->second;
-    sess.paramsFormToken = 0;
-    if (!validateRoomParams(sess.draft.mode, vm.maxPlayers, vm.minPlayers, vm.countdownSec, vm.waitTimeoutSec, outError)) {
-        return false;
-    }
-    if (trimField(vm.displayName).empty()) {
-        outError = "房间显示名不能为空";
-        return false;
-    }
-    if (vm.targetScore < 0 || vm.matchDurationSec < 0 || (vm.targetScore == 0 && vm.matchDurationSec == 0)
-        || vm.respawnDelaySec < 0) {
-        outError = "目标分数、对局时长和复活延时不能为负；分数与时间不能同时关闭";
-        return false;
-    }
-    pushUndo(sess);
-    sess.draft.displayName               = vm.displayName;
-    sess.draft.maxPlayers                = vm.maxPlayers;
-    sess.draft.minPlayers                = vm.minPlayers;
-    sess.draft.countdownSec              = vm.countdownSec;
-    sess.draft.waitTimeoutSec            = vm.waitTimeoutSec;
-    sess.draft.rules.targetScore         = vm.targetScore;
-    sess.draft.rules.matchDurationSec    = vm.matchDurationSec;
-    sess.draft.rules.respawnDelaySec     = vm.respawnDelaySec;
-    sess.draft.rules.friendlyFire        = vm.friendlyFire;
-    sess.draft.rules.allowJoinInProgress = vm.allowJoinInProgress;
-    sess.draft.rules.enforceTeamBalance  = vm.enforceTeamBalance;
-    refreshVisuals(sess);
-    return true;
+    if (it != mSessions.end()) it->second.lastBlockInteractTick = tick;
+    return use(op, &pos, tick, false);
+}
+bool SetupSessionManager::handleBlockAttack(Player& op, BlockPos const& pos, uint64_t tick) {
+    return use(op, &pos, tick, true);
+}
+bool SetupSessionManager::handleSwingAttack(Player& op, uint64_t tick) {
+    auto const uuid = op.getUuid().asString();
+    auto const it = mSessions.find(uuid);
+    if (it == mSessions.end()) return false;
+    auto const kind = identifyFunctionalItem(op.getSelectedItem());
+    if (kind != FunctionalItemKind::WandBounds) return false;
+    auto const hit = raycastTargetedBlock(op);
+    if (!hit) return false;
+    return use(op, &*hit, tick, true);
+}
+bool SetupSessionManager::handleItemUse(Player& op, uint64_t tick) {
+    auto const uuid = op.getUuid().asString();
+    auto const it = mSessions.find(uuid);
+    if (it == mSessions.end()) return false;
+    // If PlayerInteractBlockEvent already processed this tick with exact BlockPos, do not overwrite it.
+    if (it->second.lastBlockInteractTick && *it->second.lastBlockInteractTick == tick) return true;
+    auto const hit = raycastTargetedBlock(op);
+    return use(op, hit ? &*hit : nullptr, tick, false);
 }
 
-bool SetupSessionManager::save(
-    Player&                                                     op,
-    std::function<bool(RoomConfig const&, std::string&)> const& commitRoom,
-    std::string&                                                outError,
-    std::vector<std::string>&                                   outWarnings
-) {
-    outError.clear();
-    outWarnings.clear();
-    auto const opUuid = op.getUuid().asString();
-    auto       it     = mSessions.find(opUuid);
-    if (it == mSessions.end()) {
-        outError = "你当前不在选点模式中";
-        return false;
+bool SetupSessionManager::use(Player& op, BlockPos const* block, uint64_t tick, bool attack) {
+    auto const uuid = op.getUuid().asString();
+    auto const it = mSessions.find(uuid);
+    if (it == mSessions.end()) return false;
+    auto& session = it->second;
+    if (session.editSlot && !session.editReady) return false;
+    auto const kind = identifyFunctionalItem(op.getSelectedItem());
+    if (!kind || !specOf(*kind).setupSlot) return false;
+    if (!isOpPlayer(op) || (attack && *kind != FunctionalItemKind::WandBounds)) return true;
+    if (session.lastUse && tick >= *session.lastUse && tick - *session.lastUse < 3) return true;
+    session.lastUse = tick;
+    auto const locale = i18n::playerLocale(op);
+    auto say = [&](std::string_view key, auto&&... args) { op.sendMessage(i18n::trfLocale(key, locale, args...)); };
+    using K = FunctionalItemKind;
+    if (*kind == K::SetupUndo || *kind == K::SetupSave) {
+        std::string error;
+        if (*kind == K::SetupUndo) {
+            if (undo(op, error)) say("setup.undo.success");
+            else op.sendMessage(error);
+        } else {
+            if (!save(op, error)) say("setup.save.failed", error);
+        }
+        return true;
     }
-
-    auto const& draft = it->second.draft;
-    if (!validateRoomParams(
-            draft.mode,
-            draft.maxPlayers,
-            draft.minPlayers,
-            draft.countdownSec,
-            draft.waitTimeoutSec,
-            outError
-        )) {
-        return false;
+    if (*kind == K::WandBounds) {
+        if (!block && !op.isSneaking()) {
+            op.sendMessage("§e[选点] §f请将准星对准目标方块：左键锁定角点 A，右键锁定角点 B（或潜行右键以当前脚下方块选点）");
+            return true;
+        }
+        auto const loc = target(op, block, true);
+        if (session.editSlot && (!session.editReady || !inEditSlot(*session.editSlot,
+            {loc.dimension, static_cast<int>(loc.x), static_cast<int>(loc.y), static_cast<int>(loc.z)}))) return true;
+        int const bx = static_cast<int>(std::floor(loc.x));
+        int const by = static_cast<int>(std::floor(loc.y));
+        int const bz = static_cast<int>(std::floor(loc.z));
+        if (attack || !session.cornerA) {
+            remember(session);
+            session.cornerA = loc;
+            if (session.cornerB && session.cornerB->dimension != loc.dimension) session.cornerB.reset();
+            syncBounds(session.draft, session.cornerA, session.cornerB);
+            if (session.draft.bounds.enabled) {
+                int const dx = static_cast<int>(session.draft.bounds.maxX - session.draft.bounds.minX) + 1;
+                int const dy = static_cast<int>(session.draft.bounds.maxY - session.draft.bounds.minY) + 1;
+                int const dz = static_cast<int>(session.draft.bounds.maxZ - session.draft.bounds.minZ) + 1;
+                op.sendMessage(fmt::format("§6[选点] §f已锁定角点 A：({}, {}, {}) [维度 {}] · 当前区域 {}×{}×{}", bx, by, bz, loc.dimension, dx, dy, dz));
+            } else {
+                op.sendMessage(fmt::format("§6[选点] §f已锁定角点 A：({}, {}, {}) [维度 {}]，请右键目标方块锁定角点 B", bx, by, bz, loc.dimension));
+            }
+        } else {
+            if (session.cornerA->dimension != loc.dimension) { say("setup.bounds.dimension_mismatch"); return true; }
+            remember(session);
+            session.cornerB = loc;
+            syncBounds(session.draft, session.cornerA, session.cornerB);
+            int const dx = static_cast<int>(session.draft.bounds.maxX - session.draft.bounds.minX) + 1;
+            int const dy = static_cast<int>(session.draft.bounds.maxY - session.draft.bounds.minY) + 1;
+            int const dz = static_cast<int>(session.draft.bounds.maxZ - session.draft.bounds.minZ) + 1;
+            op.sendMessage(fmt::format("§b[选点] §f已锁定角点 B：({}, {}, {}) [维度 {}] · 选区尺寸 {}×{}×{}", bx, by, bz, loc.dimension, dx, dy, dz));
+        }
+        refresh(uuid, session);
+        return true;
     }
-    if (!validateRoomPoints(draft, outError, outWarnings)) {
-        return false;
-    }
-    for (PointRole role : modeObjectives(draft.mode)) {
-        if (draft.getRolePoints(role).size() > 1) {
-            outWarnings.push_back(std::string(pointRoleLabel(role)) + "配置了多个中心；对局仅使用首个。可用槽 4 重设为单点。");
+    auto const loc = target(op, block, false);
+    if (*kind == K::MarkerGather) {
+        remember(session);
+        session.draft.gatherPoint = loc;
+        say("setup.gather.set");
+    } else if (!session.lobby) {
+        auto role = *kind == K::MarkerRed ? PointRole::RedSpawn : PointRole::BlueSpawn;
+        if (*kind == K::MarkerObjective) {
+            std::vector<PointRole> roles;
+            if (std::ranges::find(session.modes, "dom") != session.modes.end()) roles.assign(kCapture.begin(), kCapture.end());
+            else if (std::ranges::find(session.modes, "snd") != session.modes.end()) roles.assign(kBomb.begin(), kBomb.end());
+            if (std::ranges::find(session.modes, "ffa") != session.modes.end()) roles.push_back(PointRole::NeutralSpawn);
+            if (roles.empty()) return true;
+            if (op.isSneaking() && roles.size() > 1) {
+                session.objective = (session.objective + 1) % roles.size();
+                say("setup.objective.selected", pointRoleLabel(roles[session.objective]));
+                return true;
+            }
+            role = roles[session.objective];
+        }
+        auto const isSpawn = role == PointRole::RedSpawn || role == PointRole::BlueSpawn || role == PointRole::NeutralSpawn;
+        auto const label = pointRoleLabel(role);
+        if (isSpawn && op.isSneaking()) {
+            if (session.draft.getRolePoints(role).empty()) { say("setup.spawn.none_to_remove", label); return true; }
+            remember(session);
+            session.draft.rolePoints[role].pop_back();
+            say("setup.spawn.removed", label);
+        } else {
+            std::string error;
+            if (!setPointManual(op, role, loc, error)) op.sendMessage(error);
+            else if (isSpawn) say("setup.spawn.added", label, session.draft.getRolePoints(role).size());
+            else say("setup.objective.set", label);
         }
     }
-
-    if (commitRoom && !commitRoom(draft, outError)) {
-        return false;
-    }
-
-    mSessions.erase(it);
-    UiRouter::getInstance().closeAllUi(op);
-    SetupVisualizer::getInstance().clear(opUuid);
-
-    std::string restoreErr;
-    if (!PlayerSnapshotStore::getInstance().restoreSnapshot(
-            op, false, ConfigManager::getInstance().get().globalLobby, restoreErr
-        )) {
-        logger().error("选点结束时恢复玩家 {} 的背包失败: {}", op.getRealName(), restoreErr);
-        op.sendMessage("§c[GameMOD] 选点已结束，但背包恢复失败。请重新登录，若仍失败请联系管理员。");
-    }
+    refresh(uuid, session);
     return true;
 }
 
-bool SetupSessionManager::cancel(Player& op, std::string& outError) {
-    outError.clear();
-    auto const opUuid = op.getUuid().asString();
-    auto       it     = mSessions.find(opUuid);
-    if (it == mSessions.end()) {
-        outError = "你当前不在选点模式中";
-        return false;
+bool SetupSessionManager::setCornerManual(Player& op, int cornerIndex, BlockPos const& pos, std::string& error) {
+    auto const uuid = op.getUuid().asString();
+    auto const it = mSessions.find(uuid);
+    if (!isOpPlayer(op) || it == mSessions.end()) return fail(error, "cmd.error.no_setup");
+    auto& session = it->second;
+    if (session.editSlot && !canEditBlock(uuid, {static_cast<int>(op.getDimensionId()), pos.x, pos.y, pos.z}))
+        return fail(error, "setup.edit.unsafe_area");
+    auto const loc = target(op, &pos, true);
+    remember(session);
+    if (cornerIndex == 1) {
+        session.cornerA = loc;
+        if (session.cornerB && session.cornerB->dimension != loc.dimension) session.cornerB.reset();
+    } else {
+        if (session.cornerA && session.cornerA->dimension != loc.dimension) {
+            return fail(error, "setup.bounds.dimension_mismatch");
+        }
+        session.cornerB = loc;
     }
-
-    mSessions.erase(it);
-    UiRouter::getInstance().closeAllUi(op);
-    SetupVisualizer::getInstance().clear(opUuid);
-
-    std::string restoreErr;
-    if (!PlayerSnapshotStore::getInstance().restoreSnapshot(
-            op, false, ConfigManager::getInstance().get().globalLobby, restoreErr
-        )) {
-        logger().error("选点结束时恢复玩家 {} 的背包失败: {}", op.getRealName(), restoreErr);
-        op.sendMessage("§c[GameMOD] 选点已结束，但背包恢复失败。请重新登录，若仍失败请联系管理员。");
-    }
+    syncBounds(session.draft, session.cornerA, session.cornerB);
+    refresh(uuid, session);
     return true;
 }
 
-void SetupSessionManager::onPlayerDisconnect(std::string const& opUuid) {
-    mSessions.erase(opUuid);
-    SetupVisualizer::getInstance().clear(opUuid);
+bool SetupSessionManager::setPointManual(Player& op, PointRole role, Location const& loc, std::string& error) {
+    auto const uuid = op.getUuid().asString();
+    auto const it = mSessions.find(uuid);
+    if (!isOpPlayer(op) || it == mSessions.end()) return fail(error, "cmd.error.no_setup");
+    auto& session = it->second;
+    if (session.lobby && role != PointRole::Gather) return fail(error, "cmd.error.failed");
+    remember(session);
+    if (role == PointRole::Gather) session.draft.gatherPoint = loc;
+    else if (role == PointRole::RedSpawn || role == PointRole::BlueSpawn || role == PointRole::NeutralSpawn) {
+        session.draft.rolePoints[role].push_back(loc);
+    } else session.draft.rolePoints[role] = {loc};
+    refresh(uuid, session);
+    return true;
 }
 
+bool SetupSessionManager::undo(Player& op, std::string& error) {
+    auto const uuid = op.getUuid().asString();
+    auto it = mSessions.find(uuid);
+    if (!isOpPlayer(op) || it == mSessions.end()) return fail(error, "cmd.error.no_setup");
+    auto& session = it->second;
+    if (session.history.empty()) return fail(error, "setup.undo.empty");
+    session.draft = std::move(session.history.back().draft);
+    session.cornerA = session.history.back().cornerA;
+    session.cornerB = session.history.back().cornerB;
+    session.history.pop_back();
+    refresh(uuid, session);
+    return true;
+}
+
+bool SetupSessionManager::save(Player& op, std::string& error) {
+    auto const uuid = op.getUuid().asString();
+    auto const it = mSessions.find(uuid);
+    if (!isOpPlayer(op) || it == mSessions.end()) return fail(error, "cmd.error.no_setup");
+    auto const& session = it->second;
+    if (session.editSlot && !session.editReady) return fail(error, "setup.edit.loading");
+    auto const& draft = session.draft;
+    auto const& bounds = draft.bounds;
+    if (!bounds.enabled) return fail(error, "setup.bounds.missing");
+    if (!draft.gatherPoint) {
+        error = i18n::trf("setup.validation.missing_point", pointRoleLabel(PointRole::Gather));
+        return false;
+    }
+    // Capture bounds are block-inclusive. Feet positions may legally be fractional on the last block.
+    auto containsPoint = [&](Location const& loc) {
+        return loc.dimension == bounds.dimension && loc.x >= bounds.minX && loc.x < bounds.maxX + 1
+            && loc.y >= bounds.minY && loc.y < bounds.maxY + 1 && loc.z >= bounds.minZ && loc.z < bounds.maxZ + 1;
+    };
+    if (!containsPoint(*draft.gatherPoint)) {
+        error = i18n::trf("setup.validation.outside_bounds", pointRoleLabel(PointRole::Gather));
+        return false;
+    }
+    if (session.lobby) {
+        auto& manager = ConfigManager::getInstance();
+        auto& cfg = manager.mutableConfig();
+        auto const previous = cfg;
+        cfg.globalLobby.configured = true;
+        cfg.globalLobby.spawn = *draft.gatherPoint;
+        cfg.lobbyBounds = bounds;
+        if (!manager.save(&error)) { cfg = previous; return false; }
+        onPlayerDisconnect(uuid);
+        returnToLobby(op);
+        op.sendMessage(i18n::tr("cmd.game.lobby.saved", i18n::playerLocale(op)));
+        return true;
+    }
+    auto& rooms = RoomManager::getInstance();
+    auto const& pool = rooms.slots().config();
+    if (bounds.maxX - bounds.minX + 1 > pool.maxTemplateSpan || bounds.maxZ - bounds.minZ + 1 > pool.maxTemplateSpan) {
+        return fail(error, "setup.bounds.protected_overlap");
+    }
+    ArenaTemplateMeta meta;
+    meta.id = draft.id;
+    meta.displayName = draft.displayName;
+    meta.author = session.name;
+    meta.maxPlayers = draft.maxPlayers;
+    meta.supportedModes = session.modes;
+    meta.allowExplosionDestroy = draft.rules.allowExplosionDestroy;
+    meta.allowGlassBreak = draft.rules.allowGlassBreak;
+    meta.maintenance = session.maintenance;
+    auto relative = [&](Location const& loc) {
+        return TemplatePoint{loc.x - bounds.minX, loc.y - bounds.minY, loc.z - bounds.minZ, loc.yaw, loc.pitch};
+    };
+    meta.gatherRel = relative(*draft.gatherPoint);
+    auto copy = [&](PointRole role, auto& output) {
+        for (auto const& loc : draft.getRolePoints(role)) {
+            if (!containsPoint(loc)) { error = i18n::trf("setup.validation.outside_bounds", pointRoleLabel(role)); return false; }
+            output.push_back(relative(loc));
+        }
+        return true;
+    };
+    if (!copy(PointRole::RedSpawn, meta.redSpawnsRel) || !copy(PointRole::BlueSpawn, meta.blueSpawnsRel)
+        || !copy(PointRole::NeutralSpawn, meta.ffaSpawnsRel)) return false;
+    for (size_t i = 0; i < kCapture.size(); ++i) {
+        auto role = kCapture[i];
+        if (draft.getRolePoints(role).empty() && i < kBomb.size()) role = kBomb[i];
+        if (!copy(role, meta.objectivePointsRel)) return false;
+    }
+    if (static_cast<int>(op.getDimensionId()) != bounds.dimension) return fail(error, "setup.bounds.dimension_mismatch");
+    auto captured = TemplateStore::captureWorldRegion(op.getDimensionBlockSource(), bounds, meta, error);
+    if (!captured) return false;
+    auto& store = rooms.templates();
+    auto result = std::async(std::launch::async, [&store, data = std::move(*captured)]() mutable {
+        std::string why;
+        if (!store.saveCapture(std::move(data), why) && why.empty()) why = "SGPK";
+        return why;
+    });
+    mPending.push_back({uuid, meta.id, std::move(result), session.editSlot.has_value()});
+    returnToLobby(op);
+    onPlayerDisconnect(uuid);
+    return true;
+}
+
+bool SetupSessionManager::cancel(Player& op, std::string& error) {
+    auto const uuid = op.getUuid().asString();
+    if (!isOpPlayer(op) || !isInSetup(uuid)) return fail(error, "cmd.error.no_setup");
+    returnToLobby(op);
+    onPlayerDisconnect(uuid);
+    return true;
+}
+
+void SetupSessionManager::tick() {
+    auto level = ll::service::getLevel();
+    std::erase_if(mPending, [&](auto& job) {
+        if (job.result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+        std::string error;
+        try { error = job.result.get(); } catch (std::exception const& e) { error = e.what(); }
+        if (error.empty() && job.replacing) {
+            auto& rooms = RoomManager::getInstance();
+            rooms.invalidateTemplateCache(job.id);
+            if (level) {
+                auto const list = rooms.roomListSnapshot();
+                level->forEachPlayer(std::function<bool(Player&)>{[&](Player& viewer) {
+                    if (!viewer.isSimulatedPlayer()) {
+                        (void)net::ServerNetGateway::getInstance().sendRoomState(viewer, net::RoomSyncKind::RoomList, list);
+                        rooms.syncLobbySummary(viewer);
+                    }
+                    return true;
+                }});
+            }
+        }
+        if (level) if (auto const uuid = mce::UUID::tryFromString(job.uuid)) if (auto* op = level->getPlayer(*uuid)) {
+            auto const locale = i18n::playerLocale(*op);
+            op->sendMessage(error.empty() ? i18n::trfLocale("cmd.game.template.saved", locale, job.id)
+                                         : i18n::trfLocale("setup.save.failed", locale, error));
+        }
+        return true;
+    });
+}
+
+void SetupSessionManager::onPlayerDisconnect(std::string const& uuid) {
+    SetupVisualizer::getInstance().clear(uuid);
+    auto session = mSessions.extract(uuid);
+    if (!session.empty() && session.mapped().editSlot) {
+        auto& rooms = RoomManager::getInstance();
+        if (session.mapped().editTask) (void)rooms.mapQueue().cancel(session.mapped().editTask);
+        rooms.releaseTemplateEdit(*session.mapped().editSlot, session.mapped().editWorldMayBeModified && *session.mapped().editWorldMayBeModified);
+    }
+}
 void SetupSessionManager::clearAll() {
-    mSessions.clear();
+    while (!mSessions.empty()) onPlayerDisconnect(mSessions.begin()->first);
+    mPending.clear(); // Join encoding jobs before releasing the owning store.
     SetupVisualizer::getInstance().clearAll();
 }
-
-void SetupSessionManager::pushUndo(SetupDraftSession& sess) {
-    if (sess.undoStack.size() >= 32) {
-        sess.undoStack.erase(sess.undoStack.begin());
-    }
-    sess.undoStack.push_back({sess.draft, sess.pendingBoundsCorner1});
+void SetupSessionManager::remember(Session& session) {
+    if (session.history.size() == 32) session.history.erase(session.history.begin());
+    session.history.push_back({session.draft, session.cornerA, session.cornerB});
 }
-
-void SetupSessionManager::refreshVisuals(SetupDraftSession const& sess) {
-    SetupVisualizer::getInstance().refresh(sess.opUuid, sess.opName, sess.draft, sess.pendingBoundsCorner1);
+void SetupSessionManager::refresh(std::string const& uuid, Session const& session) {
+    SetupVisualizer::getInstance().refresh(uuid, session.name, session.draft, session.cornerA, session.cornerB);
 }
-
 } // namespace gamemod_tacz

@@ -1,11 +1,11 @@
-# TaCZ 枪战竞技游戏插件（GameMOD-Tacz）详细技术设计文档
+# 基岩行动 (Bedrock Ops) 技术设计
 
-> **文档状态**：确立**全配套客户端原生 UI + 服务端 100% 权威**架构，涵盖服务端核心引擎、数据结构、测试验收以及双端配套客户端设计。命令和部署以[使用指南](<../README.md>)为准；当前仓库已编译实测的为前期服务端核心基线（实测范围见[验收记录](<VERIFICATION.md>)），早期过渡用的箱子 UI 与表单 UI 方案已正式废弃，所有交互界面（含改枪、选队、选房、套装预览、商城、物资中心与局内 HUD）全部由配套客户端全面接管，不再使用箱子与表单。
+> **文档状态**：基岩行动采用**配套客户端原生 UI + 服务端权威**架构。玩家界面及 HUD 由配套客户端呈现，不提供旧箱子或表单回退；已准入 OP 仍可使用 Bedrock 管理表单。本文保留架构草案、示例和早期里程碑，它们不等同于已发布接口。实际命令与部署以[使用指南](<../README.md>)和下文第 9 节为准；历史测试及更名后的待验项目分别见[验收记录](<VERIFICATION.md>)。
 >
-> - **模组名称**：`GameMOD-Tacz`（双目标：`GameMOD-Tacz` 服务端 + 规划中的 `GameMOD-Tacz` 配套客户端）
-> - **GitHub 仓库**：`https://github.com/owoser/GameMOD-Tacz`（Public，含 `README.md`，满足 `LiteLDev/mcapi-requests` 提交前提）
+> - **项目名称**：《基岩行动》（Bedrock Ops，简称 **BO**）；服务端和配套客户端共用模组 ID `BedrockOps` 与 DLL 名 `BedrockOps.dll`。
+> - **GitHub 仓库**：[owoser/BedrockOps](https://github.com/owoser/BedrockOps)；lip 安装标识：`github.com/owoser/BedrockOps`。
 > - **工作区路径**：`E:\code\LL3\Plugins\Game`
-> - **目标平台**：Minecraft BDS `1.26.60.6` + Windows 客户端 `1.26.60.05` · **LeviLamina `>=26.60.14 <26.61.0`**（含已合入的 `mcapi-requests#393`；发版前仓库构建暂保 `26.60.13`） · Windows x64 · C++23 (`clang-cl` + `xmake`)
+> - **目标平台**：Minecraft BDS `1.26.60.6` + Windows 客户端 `1.26.60.05` · **LeviLamina `>=26.60.14 <26.61.0`**（含已合入的 `mcapi-requests#393`；已切换至 `LeviLamina 26.60.14` / 预发布系列 `26.60.14001-beta2`） · Windows x64 · C++23 (`clang-cl` + `xmake`)
 
 ---
 
@@ -38,26 +38,26 @@
 1. **纯枪战小游戏专服定位（彻底放弃生存/混合服兼容包袱）**：
    - 本模组专用于独立 TaCZ 枪战竞技小游戏服（推荐服主使用虚空超平坦存档并关闭原版生物自然生成 `doMobSpawning=false`），**不再对原版生存服或混合服做背包托管与野外交互兼容**。
    - **普通玩家全面移除 `PlayerSnapshotStore` 原背包快照与高频 SQLite 同步刷盘**：玩家进入大厅统一发放固定大厅快捷栏，进房发战局装备，退房、结算或断线重连直接清空并传回全局大厅重发大厅工具栏（仅 OP 进入大厅/模板编辑会话时保留轻量内存态或创造模式保护）。
-   - 全服默认关闭原版生物生成、饥饿消耗、火焰蔓延与非对局 PvP/方块交互；玩法支持团队死斗（`td`）、据点争夺（`dom`）、爆破（`snd`）、个人死斗（`ffa`）。
+   - 全服默认关闭原版生物生成、饥饿消耗、火焰蔓延与非对局 PvP/方块交互；玩法支持团队死斗（`tdm`，兼容 `td`）、据点争夺（`dom`）、爆破（`snd`）、个人死斗（`ffa`）。
 2. **模板动态开房彻底替代静态常驻房间**：
-   - 服主不再需要提前手动摆放多份重复静态房间，只需在模板制作区用外部建筑工具（推荐 `CALL` 等，由服主自由选择；GameMOD 不负责外部存档/建筑格式导入）摆好地图建筑后，通过 GameMOD 制作一次**相对坐标地图模板**（统一采用 **[Cascatelle/StructGenPack](https://github.com/Cascatelle/StructGenPack)（`SGPK v1.3.0`，纯 MIT 协议，源码接入）** 高压缩二进制 `.sgpk` + `.json` 点位/规则元数据）。
-   - 玩家可在房间大厅自由选图开房，由服务端**固定网格槽位池**（默认生成在距大厅 **`3000` 格开外**、且任意两间净距 **`>= 600` 格**，严格大于 URDE `512` 格最大实体渲染/同步半径）按**后台线程 `sgpk::Reader` 解码 + 64×64 宏块滚动租约 + 主线程时间预算分帧 + 排队并发上限**自动生成；每个房间分配唯一 **6 位数字房间码**（无论是否设密，凭码直入）；房主可配置密码、是否允许真人加入（支持单人打 AI 练枪，不计战绩与奖励）、AI 数量/难度及模板授权范围内的破坏选项（爆炸破坏与碎玻璃独立开关）。
-   - 对局结束支持**同图热复用缓存（默认，保留 3~5 分钟，同图秒开 + 脏块精准还原）**与**立刻拆除**两种清理策略；原生 `stop` 控制台指令与 `/gamestop` 均拦截为**优雅停服清理**（拒新连接 → 优雅踢人 → 清理全部动态地图后再退出），并配合 `slot_ledger.json` 兜底硬崩烂尾清理（详见[第 16 节](#16-地图模板动态开房多线程分帧调度与优雅停服清理arenatemplateengine)）。
+   - 服主不再需要提前手动摆放多份重复静态房间，只需在模板制作区用外部建筑工具（推荐 `CALL` 等，由服主自由选择；BedrockOps 不负责外部存档/建筑格式导入）摆好地图建筑后，通过 BedrockOps 制作一次**相对坐标地图模板**（统一采用 **[Cascatelle/StructGenPack](https://github.com/Cascatelle/StructGenPack)（`SGPK v1.3.0`，纯 MIT 协议，源码接入）** 高压缩二进制 `.sgpk` + `.json` 点位/规则元数据）。
+   - 玩家可在房间大厅自由选图开房，由服务端**固定网格槽位池**（默认生成在距大厅 **`3000` 格开外**、且任意两间净距 **`>= 600` 格**，严格大于 URDE `512` 格最大实体渲染/同步半径）按**后台线程 `sgpk::Reader` 解码 + 64×64 宏块滚动租约 + 主线程时间预算分帧 + 排队并发上限**自动生成；每个房间分配唯一 **6 位数字房间码**（密码房仍须提供密码）；房主可配置密码、是否允许真人加入（支持单人打 AI 练枪，不计战绩与奖励）、AI 数量/难度及模板授权范围内的破坏选项（爆炸破坏与碎玻璃独立开关）。
+   - 对局结束支持**同图热复用缓存（默认，保留 3~5 分钟，同图秒开 + 脏块精准还原）**与**立刻拆除**两种清理策略；原生 `stop` 控制台指令与 `/bostop` 均拦截为**优雅停服清理**（拒新连接 → 优雅踢人 → 清理全部动态地图后再退出），并配合 `slot_ledger.json` 兜底硬崩烂尾清理（详见[第 16 节](#16-地图模板动态开房多线程分帧调度与优雅停服清理arenatemplateengine)）。
 3. **全量配套客户端原生 UI（全面废弃箱子与表单 UI）**：
-   - **所有玩家界面全面由配套客户端 `GameMOD-Tacz-Client` 原生 UI（`ModalScene + MinecraftUIRenderContext`）接管**——包括玩家中心、房间大厅（含选图开房、进度条与 6 位房间码加入）、等待区选队/房主配置面板/准备、预设套装浏览与预览、可视化枪匠改枪台、枪械商城、物资中心、设置页以及局内 FPS HUD。
+   - **所有玩家界面全面由配套客户端 `BedrockOps` 原生 UI（`ModalScene + MinecraftUIRenderContext`）接管**——包括玩家中心、房间大厅（含选图开房、进度条与 6 位房间码加入）、等待区选队/房主配置面板/准备、预设套装浏览与预览、可视化枪匠改枪台、枪械商城、物资中心、设置页以及局内 FPS HUD。
    - **彻底取消箱子 UI（`IContainerMenu` / `IContainerPreview`）与原生表单 UI（`ll::form::SimpleForm` / `CustomForm`）**：不设计、不维护、也不提供任何箱子或表单回退入口（仓库早期纯服务端原型中遗留的箱子/表单过渡代码将在客户端底座接入阶段一并清理移除）。
 4. **高自由度可视化枪匠改枪（客户端全权接管 + 服务端权威校验）**：
    - 管理员可在游戏内「所见即所得」通过指令上架**预设套装**、**成品枪**、**裸枪**、**配件白名单**与**战术物品**（支持从手持、背包或箱子批量采集数据入库）。
-   - 玩家统一通过**配套客户端三栏可视化枪匠台**改造管理员预设套装/成品枪或从裸枪自由装配 6 大配件槽，并结合 TaCZ 正式 SDK 实时预览属性对比条及受保护大厅手持 3D 检视；全部白名单、兼容性与方案保存由服务端权威审核。彻底弃用箱子/表单改枪与原生 `Z` 键 3D 改枪沙盒。
+   - 玩家通过**配套客户端三栏可视化枪匠台**改造管理员预设套装/成品枪或从裸枪自由装配 6 大配件槽，并结合 TaCZ 正式 SDK 实时预览属性对比条及受保护大厅手持 3D 检视；全部白名单、兼容性与方案保存由服务端权威审核。不提供箱子/表单改枪；允许改装的检视枪仍可在审核约束下使用 TaCZ 原生 `Z` 键。
 5. **跨维度与统一全局大厅**：
    - 全局大厅与动态槽位生成区均支持携带 `dimension` 维度编号（可将大厅与动态战场置于主世界远距隔离区或不同维度）。
-   - 所有玩家退出房间、对局结束、异常断线重连后，均清空临时战局物品并**统一传送回全局大厅（`/game setlobby`）**。
+   - 所有玩家退出房间、对局结束、异常断线重连后，均清空临时战局物品并**统一传送回全局大厅（`/bo setlobby`）**。
 6. **AI 自动化测试闭环**：深度集成 LeviMC 官方 **Be.D.D. 0.4.0**（驱动真实客户端 + 托管测试 BDS）与 **bedboo**（无头多玩家机器人），形成可重复执行、低 Token 消耗的端到端自动化验证体系。
 7. **配套客户端硬性准入与网络遥测**：
    - 面向 LeviLamina + TaCZ-Bedrock 客户端在同一仓库构建配套客户端模组，与服务端采用**强准入双向校验（`Optional = false` + 协议版本握手）**：
      - **没装客户端不得进入（硬性限制，不做回退）**：未安装配套客户端、缺少必需自定义包或协议版本不兼容的玩家，在进服连接/握手阶段直接拒绝并断开提示下载/更新，**禁止任何无客户端降级放行**；
      - **玩家中心 / 房间大厅 / 等待区**：选图开房、6 位房间码直入、房主参数配置、选队、准备、套装预览、战绩、排行榜、本地快捷键与 HUD 设置；
-     - **可视化枪匠改枪台**：6 槽配件自由装卸、基于 TaCZ 正式 SDK 的实时属性对比条、纯服务端校验保存与手持 3D 实时检视（无需发放临时实体配件）；
+     - **可视化枪匠改枪台**：6 槽配件自由装卸、基于 TaCZ 正式 SDK 的离线 10 项属性对比（`stat_mobility` 映射 `weight`，离线暂隐 `stat_recoil`）、纯服务端校验保存与手持 3D 实时检视；
      - **物资中心与枪械商城**：永久武器/配件库、消耗型物资、击杀点/竞技币原子交易与流水审计；
      - **FPS 专属 HUD 与 Ping 网络延迟系统**：常驻 `Ping`（含抖动/丢包/FPS）状态条、按住 `Tab` 的全房实时战绩板（含全员权威 `Ping` 列）、右上角 COD 风格击杀播报（Kill Feed）与模式进度 HUD（内部以双源 RTT 探针精确测算，游戏内统一向玩家展示为 **`Ping`**）。
 
@@ -66,21 +66,23 @@
 | 组件 | 目标版本 | 安装侧 | 职责与关键约束 |
 | --- | --- | --- | --- |
 | **Minecraft BDS / 客户端** | 服务端 `1.26.60.6` · Windows 客户端 `1.26.60.05` | 服务端 + 客户端 | 游戏运行内核 |
-| **LeviLamina** | **`>=26.60.14 <26.61.0`**（含已合入的 `#393`；见 [lip.toml](<../lip.toml>)） | 服务端 + 客户端 | 原生 C++ 模组加载器；主插件与配套客户端（`target_type=client`）均使用同版本 SDK（`26.60.14` 发版入库前，仓库暂保 `26.60.13` 编译基线） |
+| **LeviLamina** | **`>=26.60.14 <26.61.0`**（含已合入的 `#393`；见 [lip.toml](<../lip.toml>)） | 服务端 + 客户端 | 原生 C++ 模组加载器；主插件与配套客户端（`target_type=client`）均使用同版本 SDK（当前预发布系列 `26.60.14001-beta2`） |
 | **TaCZ-Bedrock** | 官方 **`>=1.2.0-beta.2 <2.0.0`**（已发布 `v1.2.0-beta.2` 正式 C++ SDK） | 服务端 + 客户端 | 枪械、配件、弹药与枪包；直接对接 `TACZ-Bedrock-sdk-windows-x64.zip` 中的 `IGun`/`TimelessAPI`/`GunItemBuilder`/`IGunOperator`/`AttachmentPropertyManager`/事件总线（不将未发布 `dev` 接进正式构建） |
 | **URDE** | `1.1.0`（`>=1.1.0 <2.0.0`） | 服务端 + 客户端 | TaCZ-Bedrock 官方前置（将服务端实体同步与客户端渲染上限扩展至 `512` 格且不拉高 `tick-distance`，配合 `tick-distance = 4` 与 `>= 600` 格房距完美兼顾低 CPU 与远距狙击） |
 | **StructGenPack (`SGPK`)** | **`v1.3.0`**（线格式 v1.1，**纯 MIT 协议，源码接入**） | 服务端（源码编入） | 零 BDS 依赖的高性能结构编解码库（[Cascatelle/StructGenPack](https://github.com/Cascatelle/StructGenPack)，命名空间 `sgpk`），**源码编入 `third_party/sgpk/`** 随主工程 C++23 `/MD` 统一编译（规避 STL ABI 差异，便于后续按需扩展 `decodeChunk` 流式读取与全空气块省略） |
-| **HologramLib** | 官方 `26.60.8`（API 门槛 `0x012B00`；ABI stamp 若导出须为 `2`） | 服务端 | **仅用于 OP 选点 3D 可视化（`IHologramText`/`IShapeDrawer`）、复活隐身（`IPlayerVisibility`）与无红屏受击效果（`IActorEffect`）**；**不再使用** `IContainerMenu` / `IContainerPreview` / `ISidebar` / `IBossBar` 承担任何玩家 UI 或 HUD。`ILocatorBar` 已移除，不调用。 |
-| **GameMOD-Tacz-Client** | 同仓 `version.json` 同步版本（规划构建） | Windows 客户端（**强制安装**） | **全量接管所有玩家界面**（玩家中心 / 房间大厅 / 选队 / 套装预览 / 可视化枪匠台 / 物资中心 / 商城）、FPS HUD 与 RTT 主动探针；未安装或版本不匹配不得进服，不做回退（客户端零信任，仅做展示与发请求，详见第 14 节） |
+| **HologramLib** | 官方 `26.60.8+`（API 门槛 `0x012B00`；ABI stamp 若导出须为 `2`） | 服务端 | **仅用于 OP 选点 3D 可视化（`IHologramText`/`IShapeDrawer`）、观战可见性（`IViewOverride`）及无红屏受击效果（`IActorEffect`）**；**不再使用** `IContainerMenu` / `IContainerPreview` / `ISidebar` / `IBossBar` 承担任何玩家 UI 或 HUD。`ILocatorBar` 已移除，不调用。 |
+| **BedrockOps** | 同仓 `version.json` 同步版本 | Windows 客户端（**强制安装**） | **全量接管所有玩家界面**（玩家中心 / 房间大厅 / 选队 / 套装预览 / 可视化枪匠台 / 物资中心 / 商城）、FPS HUD 与 RTT 主动探针；未安装或版本不匹配不得进服，不做回退（客户端零信任，仅做展示与发请求，详见第 14 节） |
 | **nlohmann_json** | `v3.12.0` | 服务端 + 客户端（规划） | 配置、房间、军械库、套装、商城目录与客户端本地设置 JSON 序列化 |
-| **SQLite3** | xmake 官方包 | 服务端（静态链接） | 玩家偏好、自定义配装方案、原背包崩溃保护快照、战绩、对局历史、解锁/物资库存与交易流水 |
+| **SQLite3** | xmake 官方包 | 服务端（静态链接） | 玩家偏好、自定义配装方案、战绩、对局历史、解锁/物资库存与交易流水 |
 | **Be.D.D. / bedboo** | Be.D.D. `0.4.0`（protocol `2`）+ Node.js `>=24` | 开发/测试机 | 自动化端到端测试、硬准入拒入拦截验证与多玩家模拟 |
 
 ---
 
 ## 2. 总体架构与模块划分
 
-插件采用**服务端权威 + 全配套客户端原生 UI（无箱子/表单 UI，无回退）+ 分层解耦**架构，将“房间调度与状态机”“玩法模式规则”“经济/商城与物资中心”“配套客户端原生 UI 与 FPS HUD”“HologramLib/TaCZ 外部集成”“持久化存储”彻底隔离：
+BedrockOps 采用**服务端权威 + 玩家界面由配套客户端呈现（无箱子/表单回退）+ 分层解耦**架构，将“房间调度与状态机”“玩法模式规则”“经济/商城与物资中心”“配套客户端原生 UI 与 FPS HUD”“HologramLib/TaCZ 外部集成”“持久化存储”彻底隔离：
+
+> **TaCZ SDK 防腐层（Anti-Corruption Layer，强制边界）**：所有 `tacz::api::*` 头文件引用与调用必须严格收口在服务端 `src/integration/TaczGateway.{h,cpp}` 与客户端 `src-client/integration/ClientTaczGateway.{h,cpp}`。`armory/`、`combat/`、`bot/`、`room/`、`src-client/ui/`、`src-client/hud/` 及其他业务模块严禁直接 `#include "tacz/api/..."`，也不得暴露 `GunModifierSnapshot`、`AttachmentCacheProperty` 等易变/临时 SDK 类型；业务层统一通过 BedrockOps 自有稳定结构体与 Gateway 交互。任何 SDK 升级、字段搬迁或接口删除，只允许在对应 Gateway 内消化。
 
 ```mermaid
 flowchart TD
@@ -95,16 +97,16 @@ flowchart TD
     end
 
     subgraph Entry["服务端入口层 (Entry & Routing)"]
-        CMD["CommandRegistrar<br/>/game 指令树 (含 ping/shop/supply)"]
+        CMD["CommandRegistrar<br/>/bo 指令树与 /bostop 停服"]
         EVT["EventBridge<br/>LL 玩家/伤害/交互/断线事件"]
         S_NET["ServerNetGateway<br/>强制准入握手 / 限流 / RTT 聚合与广播"]
     end
 
-    subgraph Presentation["服务端表现层 (纯数据包驱动 · 无箱子/表单渲染)"]
-        DET["ClientGate & DeviceDetector<br/>强制配套客户端校验 + 设备布局信息"]
-        UIA["IUiRouter (客户端视图门面)"]
-        C_RENDER["ClientNativeUiRenderer<br/>下发结构化 Snapshot 给配套客户端"]
-        HUD["HudService<br/>纯发包驱动客户端 FPS HUD"]
+    subgraph Presentation["服务端表现层 (结构化快照 · OP 管理入口)"]
+        DET["ServerNetGateway 会话门禁<br/>校验配套客户端握手与能力"]
+        UIA["原生入口与 AdminFormMenu<br/>路由玩家请求及 OP 管理"]
+        C_RENDER["服务端状态快照<br/>下发房间、配装、目录与权限"]
+        HUD["HUD 数据同步<br/>比分、击杀播报与战绩板"]
     end
 
     subgraph Domain["服务端核心业务层 (Domain Engine · 100% 权威)"]
@@ -118,10 +120,10 @@ flowchart TD
     end
 
     subgraph Infra["基础设施与持久化层 (Storage & Safety)"]
-        SNAP["PlayerSnapshotStore<br/>原背包/状态事务快照 + 崩服恢复"]
+        SNAP["PlayerStateReconciler + slot_ledger.json<br/>回大厅对账 + 恢复遗留地图槽位"]
         CFG["Config / Room / Shop JSON 仓储"]
         DB["SqliteRepository (WAL 模式)"]
-        TACZ["TaczAdapter<br/>枪械校验 / 防破坏 / 弹药配发 / 官方 SDK 对接"]
+        TACZ["TaczGateway / TaczAdapter<br/>官方 SDK 与枪械、弹药适配"]
         NETSTAT["PeerTelemetryCollector<br/>NetworkSystem::getPeerForUser + 探针聚合"]
         HOLO["HologramLibFacade<br/>仅限 OP 3D 选点可视化 / 复活隐身 / 无红屏受击"]
     end
@@ -166,7 +168,6 @@ flowchart TD
     ECON --> CFG
     ARM --> DB
     ECON --> DB
-    SNAP --> DB
     DET --> DB
 ```
 
@@ -183,11 +184,11 @@ flowchart TD
 | `armory/` | 军械库单品管理、预设套装管理、玩家自定义配装方案、TaCZ NBT 编解码与白名单审计 | 自定义出战装备从可信模板重建并写入 `AttachmentLock`；绝不接受客户端传入的原始物品 NBT |
 | `economy/` | 枪械商城（`data/shop.json`）、物资中心（永久解锁 + 消耗型物资）、多币种钱包与幂等原子交易流水 | 全部校验与扣费在服务端 SQLite 事务内完成；兼容既有 `player_weapon_unlocks` 击杀点模型 |
 | `net/` | 服务端自定义包网关（**强制握手校验与拒入**、每玩家令牌桶限流、目录哈希缓存、RTT Pong 回复与 `NetworkPeer` 采样、UI/HUD/KillFeed/Scoreboard 广播） | 核心数据包声明 `Optional = false`，未装或版本不匹配客户端直接拒绝入服，不做任何回退 |
-| `ui/` | 服务端视图组装与客户端网关收口（`ClientGate`、`DeviceDetector`、`ClientNativeUiRenderer`、`GameUi`、`UiRouter`） | **全面移除箱子与表单渲染器**（前期原型遗留的 `ChestUiRenderer` / `FormUiRenderer` 在客户端落地时剥离）；业务代码只构造 `ViewModel` 发往配套客户端 |
-| `hud/` | 纯数据包驱动的局内 HUD 同步服务（向配套客户端下发顶部模式进度、Kill Feed、Tab 战绩板与命中反馈） | 不再调用 HologramLib `ISidebar`/`IBossBar`；开局/离房统一下发关闭面板指令 |
+| `mod/` / `admin/` | 处理原生界面请求、组装和发送状态快照；提供已准入 OP 的管理表单 | 玩家侧不使用旧箱子或表单回退 |
+| `src-client/hud/` | 显示比分、Kill Feed、Tab 战绩板与命中反馈 | 展示服务端下发的数据，不裁决玩法 |
 | `combat/` | BDS 伤害钩子、TaCZ 官方 SDK 战斗事件、局部防炸与爆炸击退抑制、助攻窗口、无缝复活、出生保护、呼吸回血及越界警告 | 竞技死亡不触发原版死亡或掉落流程；全部 Hook 严格走公开 `MCAPI` |
-| `storage/` | JSON 仓储（配置/房间/军械库/套装/商城）+ SQLite 仓储（偏好/方案/原背包快照/战绩/解锁与交易流水） | 快照落盘先于清包，保障崩服可 100% 恢复 |
-| `integration/` | `HologramLibFacade`（启动校验 `HOLOGLIB_API_VERSION >= 0x012B00` 与 `abiCompatible`，仅用于 3D 选点/隐身/受击）与 `TaczAdapter`（延迟加载对接官方 TaCZ SDK） | 集中处理外部前置库的 ABI 与协议兼容 |
+| `storage/` | JSON 仓储（配置/房间/军械库/套装/商城）+ SQLite 仓储（偏好/方案/战绩/解锁与交易流水） | 持久化战绩、配装和交易；普通玩家不备份生存背包 |
+| `integration/` | `HologramLibFacade`（启动校验 `HOLOGLIB_API_VERSION >= 0x012B00` 与 `abiCompatible`，仅用于 3D 选点/隐身/受击）、服务端 `TaczGateway` 与客户端 `ClientTaczGateway`（唯一 TaCZ SDK 防腐层） | 集中处理外部前置库的 ABI、协议兼容与 SDK 易变类型；所有 `tacz::api::*` 引用仅存在于两个 Gateway，业务层只使用 BedrockOps 稳定结构体 |
 
 ---
 
@@ -258,7 +259,7 @@ struct GlobalLobbyConfig {
     bool        configured        = false;
     Location    spawn             = {};
     bool        protectLobby      = true;  // 大厅内禁止破坏/PVP/爆炸
-    float       protectRadius     = 16.0f; // 未启用自定义 bounds 时的兜底保护半径（兼容仅执行 /game setlobby 的旧配置）
+    float       protectRadius     = 16.0f; // 未启用自定义 bounds 时的兜底保护半径（兼容仅执行 /bo setlobby 的旧配置）
     ArenaBounds bounds            = {};    // 可选 3D 盒体保护区；enabled=true 时优先按精确 AABB 判定（与房间边界一致）
     bool        healOnReturn      = true;  // 返回大厅时恢复满血满饥饿并清除负面效果
     bool        giveLobbyCompass  = false; // 旧设计保留字段；仅在加入房间后发放菜单指南针，避免修改大厅玩家原背包
@@ -327,14 +328,14 @@ struct MatchRules {
     float jipMaxProgressRatio    = 0.75f; // 超过局时或目标分 75% 后锁定补位
     bool  enforceTeamBalance     = true;  // 选队时限制两队人数差 <= 1
     int   afkKickSec             = 45;    // 局内零操作自动踢出（0 表示关闭）
-    int   emptyTeamForfeitSec    = 15;    // 某队全员退光后宽限判负秒数
+    int   emptyTeamForfeitSec    = 0;     // 默认立即判负；正数设宽限期
     int   assistWindowSec        = 5;     // 助攻判定窗口（秒）
     bool  refillAmmoOnRespawn    = true;  // 复活补满弹药
     bool  bonusMagOnKill         = true;  // 击杀回复 1 个弹匣备弹
     bool  equipTeamArmorMarker   = true;  // 佩戴不可脱下队色头盔识别阵营
     bool  allowExplosionDestroy  = false; // 本房有效爆炸破坏开关（受模板 allowExplosionDestroy 上限约束，默认关）
     bool  allowGlassBreak        = false; // 本房有效子弹碎玻璃开关（与爆炸破坏独立，受模板 allowGlassBreak 上限约束，默认关）
-    bool  allowSpectate          = true;  // 房主开关：是否允许其他玩家观战（开启时无视房间密码，关闭时禁止观战并清退现有观战者）
+    bool  allowSpectate          = true;  // 房主开关：是否允许其他玩家观战（密码房仍须提供密码）
     int   maxSpectators          = 16;    // 单房最大观战人数（独立于战斗 maxPlayers）
     int   botFillTarget          = 0;     // 内置假人自动补位目标总人数（0=关闭；真人中途加入优先顶替退出）
     std::string              defaultBotDifficulty = "normal"; // easy / normal / hard
@@ -343,7 +344,7 @@ struct MatchRules {
 
 enum class RoomAccessMode : uint8_t {
     Public          = 0, // 公开房：大厅列表直入 + 6 位房间码直入
-    Password        = 1, // 密码房：大厅列表需输密码；6 位房间码免密直入
+    Password        = 1, // 密码房：使用房间 ID 或 6 位房间码均须验证密码
     PrivateSoloAi   = 2, // 私密 AI 练枪房：拒绝其他真人加入（不计战绩与经济奖励）
 };
 
@@ -403,7 +404,7 @@ struct RoomPlayer {
 } // namespace gamemod_tacz
 ```
 
-### 3.3 多端 UI 偏好与军械库/改枪模型 (`src/armory/LoadoutTypes.h`, `src/ui/UiTypes.h`)
+### 3.3 多端 UI 偏好与军械库/改枪模型（设计草案）
 
 ```cpp
 #pragma once
@@ -534,7 +535,7 @@ struct PlayerCustomLoadout {
 - **全量配套客户端原则（彻底废弃箱子 UI 与原生表单）**：所有交互界面（玩家中心、房间大厅、等待区选队与准备、预设套装预览、可视化枪匠改枪台、枪械商城、物资中心、管理员参数面板及局内 FPS HUD）**100% 由配套客户端 `ModalScene + MinecraftUIRenderContext` 呈现**，**不再使用或保留任何 HologramLib 虚拟箱子 UI（`IContainerMenu` / `IContainerPreview`）与 LeviLamina 表单 UI（`ll::form::SimpleForm` / `CustomForm`）**。
 - **硬性准入机制（无回退）**：
   1. **协议注册硬拦截**：所有核心业务自定义包在 LeviLamina `PacketRegistrar` 中固定声明 `Optional = false`，缺少配套包的客户端在进服握手阶段即被加载器拒绝。
-  2. **应用层会话握手兜底**：连接建立后须在 `handshakeTimeoutMs`（默认 `5000ms`）内完成 `ClientHelloPacket` → `ServerWelcomePacket(accepted = true)` 校验；未通过或版本不匹配者由服务端立即断开连接（`disconnect`），并提示安装/升级对应版本 `GameMOD-Tacz` 客户端。
+  2. **应用层会话握手兜底**：连接建立后须在 `handshakeTimeoutMs`（默认 `5000ms`）内完成 `ClientHelloPacket` → `ServerWelcomePacket(accepted = true)` 校验；未通过或版本不匹配者由服务端立即断开连接（`disconnect`），并提示安装/升级对应版本 `BedrockOps` 客户端。
   3. **未来多平台扩展前提**：若后续支持 Android 或其他平台，同样以**安装对应平台配套客户端并通过相同强制握手**为前提，不开放无客户端降级入服。
 
 **准入与路由逻辑**：
@@ -551,10 +552,10 @@ ClientGateResult evaluateClientEntry(ClientSessionState const& session) {
     return ClientGateResult::AllowedClientNative;
 }
 ```
-- 玩家可通过配套客户端设置页调整内部布局、FPS HUD 显示项、Kill Feed 位置、快捷键与 `Ping` 状态条样式；`/game ui` 仅用于查看协议与本机客户端连接状态，不再提供箱子/表单切换。
+- 玩家配套客户端负责 HUD 与 `Ping` 的呈现，不提供箱子/表单切换。
 - 预留扩展点：`DeviceDetector` 缓存 `BuildPlatform` 与 `InputMode`（`Mouse` / `Touch` / `GamePad`），供配套客户端适配高 DPI 缩放、指针/触屏命中区或键位预设使用。
 
-### 4.2 服务端视图抽象（`IUiRouter`）与全客户端页面映射
+### 4.2 服务端视图抽象与客户端页面映射（示例）
 
 业务代码（房间管理、配装系统、等待区指南针、商店与物资中心）只构造纯数据 `ViewModel` 并经由 `IUiRouter` → `ClientNativeUiRenderer` 序列化为自定义数据包发送给配套客户端，服务端不渲染任何箱子或表单界面：
 
@@ -580,11 +581,11 @@ public:
 
 | 页面模块 | 替代的旧设计 | 客户端原生交互与渲染要点 |
 | --- | --- | --- |
-| **等待区中枢 & 选队面板** | 原 27 格等待区箱子 / `SimpleForm` | 点击槽 0 指南针或执行 `/game` 直接呼出客户端全屏/半透明模态页：左栏展示红/蓝阵营徽章（`team_red_crest` / `team_blue_crest`）、实时人数与队伍平衡提示并一键选队；中栏显示当前出战套装或自定义方案卡片（带主枪 2D 剪影与配件摘要），一键跳转**枪匠台**或切换套装；右栏提供醒目**准备 / 取消准备**按钮、倒计时进度条与退出房间按钮。 |
+| **等待区中枢 & 选队面板** | 原 27 格等待区箱子 / `SimpleForm` | 进入团队房后先在独立红蓝双卡页选择并确认阵营；再进入双栏候场备战室（左栏分队名册、右栏出战配装），可切装、准备或离房。 |
 | **预设套装详情预览** | 原模板箱 `IContainerMenu` 只读预览 | 客户端直接基于服务端下发的 `PresetKitPreviewVm` 展示整套主武器、副武器、弹药/弹药盒、近战与战术物清单，复用本地 TaCZ 枪包 `hud`/`slot` 贴图与 6 槽已装配件标签，并支持在大厅/等待区点击「手持 3D 检视」预览锁定展示枪；**彻底淘汰模板箱虚拟容器预览**。 |
-| **可视化枪匠改枪台** | 原 54 格箱子装配台 / 表单改枪 | 唯一改枪入口（详见 [14.3 节](#143-客户端-ui-渲染与交互方案modalscene--minecraftuirendercontext)）：三栏 COD 风格布局（左侧 1~5 方案槽与克隆预设/裸枪新建，中部 6 大配件空槽与白名单筛选网格，右侧 TaCZ SDK 实时属性对比条与 3D 检视按钮）；所有保存请求经服务端 `WhitelistAuditor` 验真落库。 |
-| **复活快捷换装面板** | 原复活表单 | 局内阵亡 3 秒复活读秒期间，按快捷键可呼出轻量浮层一键切换 1~5 自定义方案或预设套装，下次复活生效，绝不卡住复活流程。 |
-| **OP 房间参数编辑** | 原 OP `CustomForm` | 管理员可通过 `/game set <room> <key> <value>` 指令或在配套客户端管理员面板中直接调整目标分、局时、复活秒数、友伤与补位开关，不再使用 `ll::form`。 |
+| **可视化枪匠改枪台** | 原 54 格箱子装配台 / 表单改枪 | 唯一改枪入口（详见 [14.3 节](#143-客户端-ui-渲染与交互方案modalscene--minecraftuirendercontext)）：三栏 COD 风格布局（左侧 1~5 方案槽与克隆预设/裸枪新建，中部 6 大配件空槽与白名单筛选网格，右侧 TaCZ SDK 离线 10 项属性对比与 3D 检视按钮）；所有保存请求经服务端 `WhitelistAuditor` 验真落库。 |
+| **复活快捷换装面板** | 原复活表单 | 真人阵亡或补位待部署时打开极简「重新部署」页，仅展示下一套武器和主要复活动作，不可用 `×` / `ESC` 关闭；默认 3 秒冷却，归零后点击才复活（SND 按回合）。 |
+| **OP 房间参数编辑** | 原 OP `CustomForm` | OP 可用 `/bo admin` 打开六标签原生管理面板，或用 `/bo admin form` 打开 Bedrock 管理表单；两条路径均要求客户端已准入。 |
 
 ### 4.4 统一开局关窗与旧原型代码退场策略
 
@@ -630,12 +631,12 @@ std::optional<ItemStack> decodeItemStack(std::string const& b64) {
 ### 5.2 管理员上架流（零手写配置）
 
 1. **上架单品到军械库**：
-   - **裸枪上架**：手持一把未装配件的枪械，执行 `/game armory add primary m4a1_bare "M4A1 卡宾枪(裸枪)" --bare --ammo tacz:556x45`（若背包副手或第 2 格放有对应弹药，可自动识别 `AmmoId` 无需手打）。
-   - **管理员成品枪上架**：手持管理员已经装好瞄具/枪口/握把的枪，执行 `/game armory add primary m4a1_tac "M4A1 战术特化版" --modifiable true`（默认允许玩家二次改造；传入 `--modifiable false` 则锁定为不可改成品枪）。
-   - **配件白名单上架**：手持配件执行 `/game armory add attachment scope_acog "ACOG 4x 瞄具"`，或面对装满配件的箱子执行 `/game armory import-chest attachment` 一键批量导入全箱配件入库！
+   - **裸枪上架**：手持一把未装配件的枪械，执行 `/bo armory add primary m4a1_bare "M4A1 卡宾枪(裸枪)" --bare --ammo tacz:556x45`（若背包副手或第 2 格放有对应弹药，可自动识别 `AmmoId` 无需手打）。
+   - **管理员成品枪上架**：手持管理员已经装好瞄具/枪口/握把的枪，执行 `/bo armory add primary m4a1_tac "M4A1 战术特化版" --modifiable true`（默认允许玩家二次改造；传入 `--modifiable false` 则锁定为不可改成品枪）。
+   - **配件白名单上架**：手持配件执行 `/bo armory add attachment scope_acog "ACOG 4x 瞄具"`，或面对装满配件的箱子执行 `/bo armory import-chest attachment` 一键批量导入全箱配件入库！
    - **战术道具/近战上架**：同上，`category` 设为 `tactical` 或 `melee`。
 2. **上架预设套装（Preset Kit）**：
-   - 管理员在自己背包（或面前箱子）中摆好整套装备（含主枪、副枪、弹药/弹药盒、近战、战术道具），执行 `/game kit create assault "突击步枪手" --from hand|inv|chest [--default]`。
+   - 管理员在自己背包（或面前箱子）中摆好整套装备（含主枪、副枪、弹药/弹药盒、近战、战术道具），执行 `/bo kit create assault "突击步枪手" --from hand|inv|chest [--default]`。
    - `--from chest` 仅用于在创建瞬间一次性读取箱内完整物品 NBT 入库 `kits.json`，**不再绑定世界模板箱或使用箱子 UI 预览**；玩家浏览与预览套装全部在配套客户端界面内完成（含大厅手持 3D 锁定检视）。
 
 ### 5.3 配套客户端可视化枪匠改枪（全面接管配装流程）
@@ -645,8 +646,10 @@ std::optional<ItemStack> decodeItemStack(std::string const& b64) {
 - **起点 B · 裸枪自由改造**：从军械库挑选裸枪，从零自由配置 6 大配件槽（瞄具 / 枪口 / 握把 / 枪托 / 扩容弹匣 / 镭射）、副武器与战术物。
 
 **全面取消箱子菜单与表单改枪**，统一遵循「客户端可视化编辑 + 服务端权威落库」闭环：
-1. 客户端本地读取 TaCZ 枪包图标与（M6+）官方 `AttachmentPropertyManager::computeGunSnapshot()` 实时刷新 11 项属性对比条；点击「手持 3D 检视」时向服务端请求在大厅/等待区槽 0 临时发放一把 `AttachmentLock=true`、无弹不可开火、带背包快照保护的展示枪，关闭即自动还原原背包；
-2. 点击保存时，客户端仅提交结构化的 `GunsmithSaveRequestPacket`（方案槽位、基础枪 ID、各槽位配件 ID），服务端经 `WhitelistAuditor` 校验解锁权限、军械库白名单与枪包兼容关系，从可信模板重建规范物品并写入 `PlayerCustomLoadout`（同时在出战发放时写入 `AttachmentLock=true`）；绝不接受客户端直接上传的物品 NBT，彻底弃用箱子/表单改枪和原生 `Z` 键 3D 改枪沙盒。
+1. 客户端本地读取 TaCZ 枪包图标，并调用 `AttachmentPropertyManager::computeGunSnapshot(gun)` 做离线候选配装对比，当前显示 **10 项**属性（`rpm`、`damage`、`effectiveRange`、`headshotMultiplier`、`armorIgnore`、`ammoSpeed`、`aimTime`、`weight`、`silenceDistance`/`useSilenceSound`、`maxAmmoCount`）；其中 `stat_mobility` 映射 `weight`，离线暂隐 `stat_recoil`。点击「手持 3D 检视」时向服务端请求在符合条件的大厅或等待区槽 0 临时发放无弹不可开火的展示枪。允许改装的枪可用 TaCZ 原生 `Z` 键装卸经服务端许可的临时配件；关窗或退出时回收检视物品；客户端从 `IGunOperator::fromLivingEntity(localPlayer).getCacheProperty()` 读取完整含后坐力属性的缓存用于检视态展示；
+2. 点击保存时，客户端仅提交结构化的 `GunsmithSaveRequestPacket`（方案槽位、基础枪 ID、各槽位配件 ID），服务端经 `WhitelistAuditor` 校验解锁权限、军械库白名单与枪包兼容关系，从可信模板重建规范物品并写入 `PlayerCustomLoadout`（同时在出战发放时写入 `AttachmentLock=true`）；绝不接受客户端直接上传的物品 NBT；旧的独立改枪沙盒已移除。
+
+**军械库与商城访问控制（方案 A）**：普通武器和配件先在商城上架，之后按商品条件开放；未上架且未拥有的普通军械在枪匠台隐藏，并在保存、3D 检视和出战发装时由服务端复验。允许零价且无前置条件的已上架商品，保留已购后下架的所有权、管理员预设及可信原厂虚拟件。
 
 ### 5.4 弹药自动配发策略
 
@@ -669,9 +672,9 @@ stateDiagram-v2
     Preparing --> Countdown: waitTimeoutSec(120s) 归零\n(强分配未选队者至人少队 + 赋予默认套装)
     Countdown --> Waiting: 退出导致人数 < minPlayers
     Countdown --> Preparing: 退出导致某队人数=0 且 仍有总人数 >= minPlayers
-    Countdown --> InGame: countdownSec(10s) 归零\n(强关表单/箱子 + 传送出生点 + 发装)
-    InGame --> Ending: 达成目标击杀 / 局时耗尽 / 某队退光超时 / OP 强停
-    Ending --> Waiting: endingDurationSec(8s) 归零\n(还原快照 + 全员回全局大厅 + 清理战场)
+    Countdown --> InGame: countdownSec(10s) 归零\n(关闭客户端模态页 + 传送出生点 + 发装)
+    InGame --> Ending: 达成目标击杀 / 局时耗尽 / 一方真人全退（默认立即判负） / OP 强停
+    Ending --> Waiting: endingDurationSec(8s) 归零\n(清除临时物品 + 全员回全局大厅 + 清理战场)
 ```
 
 #### 边界条件精确处理
@@ -687,51 +690,30 @@ stateDiagram-v2
    - 房内**所有在线玩家**均满足 `team != None && !activeLoadoutRef.empty() && ready == true`，且两队均 `>= 1` 人，且总人数 `>= minPlayers` 时，立即结束 `Preparing` 阶段并进入 `Countdown`（默认 10s）。
    - 进入 `Countdown` 后若有人点「取消准备」且当前并非由超时强开触发，可选回退到 `Preparing`（保留剩余超时时间，防止反复取消准备恶意卡房！）。
 4. **中途补位（JIP）**：
-   - 房间处于 `InGame`、未满员、启用 `allowJoinInProgress`、且时间与比分进度均 `< jipMaxProgressRatio (0.75)` 时，玩家执行 `/game go <房间>` 可直接加入当前人数较少的一队，默认使用其最近一次使用的配装（或默认套装），3 秒后在己方安全出生点入场。
+   - 房间处于 `InGame`、未满员、启用 `allowJoinInProgress`、且时间与比分进度均 `< jipMaxProgressRatio (0.75)` 时，玩家执行 `/bo go <房间>` 可直接加入当前人数较少的一队，默认使用其最近一次使用的配装（或默认套装），3 秒后在己方安全出生点入场。
 
 ### 6.2 通用选点与可视化编辑模式（`SetupSession`）
 
-输入 `/game new td 攻坚训练场 16 2 10 120` 或 `/game edit 攻坚训练场` 后，OP 进入选点会话：
+1. **模板编辑**：OP 用 `/bo template create <模板ID> <显示名> [支持模式…]` 创建选点会话，或用 `/bo template edit <模板ID>` 将已有模板铺到距大厅 1,000 格的独立编辑区。使用区域框选仪标记结构角点、用集结和出生标定仪标记位置，再按启用玩法添加目标点。各工具及槽位见第 17.1 节。
+2. **点位核验与保存**：HologramLib 显示 3D 角点、边界与标记。模板须有集结点；团队模式须有红/蓝出生点，`dom` 至少有据点 A，`snd` 至少有包点 A，`ffa` 须有中立出生点。`/bo save` 写入 `.sgpk` 和相对点位，`/bo undo` 撤销上一步，`/bo cancel` 放弃编辑；离开会话时清除选点显示和临时工具。
+3. **全局大厅**：`/bo setlobby` 设置出生点；`/bo lobby edit` 使用区域框选仪与集结标定仪调整大厅 3D 保护盒与出生点，保存时核对维度与范围。
 
-1. **背包保护**：先将 OP 当前背包写入临时快照（或内存+SQLite 备份），清空并发放锁定不可丢弃的**选点工具栏**：
-   - **槽 0（信标/木棍）· 集结区传送点**：右键方块或空气（脚下），设置等待区坐标；**同时记录 OP 当前 `dimension`、`yaw`、`pitch`**。
-   - **槽 1（红色染料）· 红队出生点池**：右键方块**追加**红队复活点（自动将 Y 抬高 `+1.0` 至方块顶面并对齐中心 `.5`，记录 OP 朝向）；**潜行+右键**移除距准星最近（2.5 格内）的红队点位。
-   - **槽 2（蓝色染料）· 蓝队出生点池**：同上管理蓝队复活点池。
-   - **槽 3（木斧）· 战场边界围栏（可选）**：两次右键框选 `ArenaBounds`（自动校验两点位于同一维度）。
-   - **槽 4 · 模式点位工具**：`dom` / `snd` 用于设置据点或包点（潜行右键切换目标），`ffa` 用于添加或删除中立出生点，`td` 不使用。
-   - **槽 7（屏障）· 撤销上一步**（基于 `SetupAction` 命令栈，支持撤回误点）。
-   - **槽 8（绿宝石）· 打开房间参数表单 / 校验并保存**（与 `/game save` 等效）。
-2. **HologramLib 实时 3D 标点**：
-   - 每增删一个点位，调用 `IHologramText` 在点位上方 `y + 1.8` 渲染悬浮字（如 `§e[集结区]`、`§c[红队出生点 #1]`、`§9[蓝队出生点 #2]`），并用 `IShapeDrawer` 绘制朝向箭头（`createArrow`）与脚下标记方框（`createBox`/`createLine`）；若设置了 `ArenaBounds`，同步绘制半透明边界线框。
-   - 退出编辑（`/game save` / `/game cancel` / OP 断线）时立即清理全部编辑期悬浮字与线框并还原 OP 原背包。
-3. **保存前强校验**：
-   - `gatherPoint.has_value()` 必须为真；
-   - `td` 模式下 `RedSpawn.size() >= 1` 且 `BlueSpawn.size() >= 1`（建议给出提示：若每队少于 4 点则在聊天栏提示“建议每队设 4~8 个复活点以防堵泉水”，但不阻塞保存，方便快速搭建测试房）。
-   - 若选点跨越了不同维度（例如集结区在主世界、战场在下界），校验各队列内所有出生点是否与 `ArenaBounds`（若启用）维度一致，合法即通过！
-4. **全局大厅可视化编辑模式（`/game lobby edit`，复用 `SetupSession` + `SetupVisualizer`）**：
-   - 除房间选点外，OP 执行 `/game lobby edit` 可进入全局大厅编辑会话（同样保存 OP 背包快照并锁定编辑工具栏，`/game save` 保存生效、`/game cancel` 或断线安全还原背包）：
-     - **槽 0（信标）· 大厅出生点**：右键设置或更新 `globalLobby.spawn`（记录维度、坐标与朝向）；
-     - **槽 3（木斧）· 大厅保护区 3D 盒体**：两次右键（或左键角点 1 / 右键角点 2）框选 `globalLobby.bounds`（自动校验两点同维并规范化 `min/max`）；
-     - **槽 7（屏障）· 撤销上一步**；**槽 8（绿宝石）· 校验并保存**。
-   - 编辑期全程由 `SetupVisualizer` 渲染大厅出生点悬浮字/朝向箭头与 `globalLobby.bounds` 3D 边界线框（未启用自定义盒体时可按 `protectRadius` 提示当前兜底保护范围）；保存前校验 `spawn` 已配置，且若启用 `bounds` 则要求 `bounds.dimension == spawn.dimension` 并包含 `spawn` 出生点。
-   - 与此同时保留免切换背包的快捷指令 `/game lobby pos1|pos2|radius <格数>|clear|info`（见第 9.2 节），便于精细微调与自动化测试脚本直接调用。
-
-### 6.3 跨维度传送与全局大厅安全快照闭环
+### 6.3 跨维度传送与全局大厅归位
 
 - **全局大厅保护区判定规则（3D 盒体优先 + 半径兜底）**：
   - 当 `globalLobby.configured && globalLobby.protectLobby` 为真时：
     1. **自定义盒体优先**：若 `globalLobby.bounds.enabled == true`，`inGlobalLobby(point)` 严格按 `globalLobby.bounds.contains(point)` 判定，`blastMayReachProtectedArea(...)` 按爆炸包络与 `globalLobby.bounds` 盒体相交判定（与房间 `ArenaBounds` 逻辑完全一致）；
-    2. **兜底球体半径**：若 `globalLobby.bounds.enabled == false`（如仅执行 `/game setlobby` 或执行 `/game lobby clear` 清除盒体后），回退以 `globalLobby.spawn` 为中心、半径为 `globalLobby.protectRadius`（默认 `16.0` 格）的球体判定。
+    2. **兜底球体半径**：若 `globalLobby.bounds.enabled == false`（例如仅设置大厅出生点、尚未框选保护盒时），回退以 `globalLobby.spawn` 为中心、半径为 `globalLobby.protectRadius`（默认 `16.0` 格）的球体判定。
   - 该保护区统一驱动大厅内免 PvP/防破坏、TaCZ 爆炸局部防炸与击退拦截，以及大厅内枪匠台「手持 3D 展示枪检视」的受保护区域资格校验。
 
 - **跨维度传送处理**：
   - 使用 LeviLamina 原生 `player.teleport(loc.toVec3(), loc.toDimType(), loc.toRot())`。
-  - **关键时序**：跨维度传送后客户端会重建场景并清空本地部分 HUD / 实体显示。插件在检测到 `oldDim != targetDim` 时，标记该玩家 `pendingHudSync = true`，延迟 `15~20 tick`（或监听维度切换完成信号后）再重新下发 `ISidebar`、`IBossBar`、队色装备刷新与 `IPlayerVisibility` 状态，杜绝跨维后计分板消失。
+  - **关键时序**：跨维度传送后客户端会重建场景并清空本地部分 HUD / 实体显示。插件在检测到 `oldDim != targetDim` 时，标记该玩家 `pendingHudSync = true`，延迟 `15~20 tick`（或监听维度切换完成信号后）再重同步配套客户端 HUD、队色装备与可见性状态，杜绝跨维后计分板消失。
 - **纯小游戏专服大厅归位闭环（普通玩家不再做原背包快照）**：
   - 本模组专用于枪战小游戏服务器，不再兼容生存服原背包托管：
     - **进入大厅 / 退房 / 结算 / 断线重连**：统一清空临时战局物品、重置血量/效果与冒险模式、发放固定大厅快捷栏工具，并**统一传送至全局大厅 `globalLobby.spawn`**；
     - **无需高频 SQLite 同步落盘**：普通玩家进出房、打开枪匠台「手持 3D 展示枪检视」不再写入 `player_snapshots`（退出预览或进出房直接恢复标准大厅/等待区工具栏即可），大幅降低磁盘 I/O 与延迟；
-    - **OP 模板/大厅编辑态**：仅对进入 `/game template edit` 或 `/game lobby edit` 的 OP 保留轻量内存态保护（或直接切换创造模式），退出编辑恢复大厅态。
+    - **OP 模板/大厅编辑态**：仅对进入 `/bo template edit` 或 `/bo lobby edit` 的 OP 保留轻量内存态保护（或直接切换创造模式），退出编辑恢复大厅态。
   - *注：早期服务端基线代码中存在的 `PlayerSnapshotStore` 及 `player_snapshots` 表随动态模板架构切换逐步退役清理。*
 
 ---
@@ -741,7 +723,7 @@ stateDiagram-v2
 ### 7.1 伤害拦截、击杀归属与无缝复活流程
 
 1. **BDS 伤害入口**：`ActorHurtEvent` 不覆盖所有原生路径。玩家使用已导出的 `Player::$_hurt`，非玩家补拦 `Actor::hurt`。这些是 BDS 伤害层的判定，不能代替历史 TaCZ 配对补丁的命中前授权。
-   - 房内未到战斗阶段的玩家、复活等待的玩家以及受保护大厅中的玩家不参与 PvP；正常世界中不受 GameMOD 管理的玩家保留原版规则。
+   - 房内未到战斗阶段的玩家、复活等待的玩家以及受保护大厅中的玩家不参与 PvP；正常世界中不受 BedrockOps 管理的玩家保留原版规则。
    - 若处于 `InGame`：
      - 解析真实攻击者：从 `ActorDamageSource` 提取伤害实体 ID 与所属者 ID，交叉校验弹体的发射者、房间、回合及出生代次，不以命中时手上的枪代替发射记录。
      - **友军免伤**：同队且禁用友伤时拒绝伤害；`ffa` 不以队伍决定敌我。
@@ -750,9 +732,9 @@ stateDiagram-v2
      - **致死拦截（不进入原版死亡流程）**：当插件判定为竞技死亡时：
        1. 不调用原版致死伤害，从而避免进入原版死亡和掉落流程；
        2. 立即把 `victim` 设为 `alive = false`，恢复满血以避免客户端血条抖动，用短暂受伤动画提示（不发原版死亡动画包，避免客户端切入死亡流程）；
-       3. 调用 `HologramLib::playerVisibility().setHidden(victimName, true)` 隐身并短暂固定视角/冻结移动，向受害者显示 Title：`§c你被 [击杀者] 击杀` / `§e等待复活（点击指南针可切换下次配装；爆破等待下一回合）`；
+       3. 调用 `HologramLib::playerVisibility().setHidden(victimName, true)` 隐身并短暂固定视角/冻结移动，向受害者显示 Title：`§c你被 [击杀者] 击杀` / `§e等待复活（可用战术配装板切换下次配装；爆破等待下一回合）`；
        4. 结算击杀者 `+1` 击杀、更新连杀、队伍比分 `+1`、给助攻窗口内其他友军 `+1` 助攻、向全房推送 Killfeed；若启用 `bonusMagOnKill`，给击杀者补发 1 个对应弹匣备弹；
-       5. 检查是否达到 `targetScore`，若达到立即转入 `Ending`；否则注册 `respawnDelaySec` 后执行智能复活。
+       5. 检查是否达到 `targetScore`，若达到立即转入 `Ending`；否则按模式等待重新部署。TDM / DOM / FFA 真人回到集结点，保持正常碰撞，限制在 5 格内（跨维或越界也会拉回），冷却 `respawnDelaySec` 结束后主动点击复活；AI 自动复活，SND 按回合重新部署。
 2. **智能防堵复活点选点算法（`SpawnSelector`）**：
    - 对己方出生点池中的每个候选点 $p_i$ 计算得分：
      $$S(p_i) = \min_{e \in \text{AliveEnemies}} \text{dist}(p_i, e) \times 1.0 - \text{recentUsedPenalty}(p_i) - \text{enemyLoSPenalty}(p_i)$$
@@ -768,7 +750,7 @@ stateDiagram-v2
 
 | 专项议题 | 处理策略 |
 | --- | --- |
-| **子弹/爆炸物破坏地图与爆炸击退隔离** | **按房间模板上限 + 房主开关独立控制（不依赖固定全服一刀切）**：服主在 TaCZ 服务端配置中保持 `destroyGlass = true`、`explosiveAmmoDestroysBlock = true`，由 GameMOD 按「`effective = template.allowX && host.enableX`」在服务端实时裁决（大厅与非对局区域恒为禁止破坏）：<br>① **爆炸地形破坏（独立开关，默认关闭）**：Hook `MCAPI ExplodeComponent::explode(Actor&, Vec3 const&)`，当房间有效 `allowExplosionDestroy == false`（或位于大厅/非对局区）时强制置 `mBreaksBlocks = false`、`mCausesFire = false`（完整保留粒子与音效）；若模板授权且房主开启为 `true`，则放行爆炸并通过 `ExplosionStartedEvent` / `BlockChangedEvent` 将受损原方块记入该房 `dirtyBlocks` 脏块表，便于对局结束热复用精准复原；<br>② **子弹碎玻璃（独立开关，默认关闭）**：经核实 TaCZ `v1.2.0-beta.2` `BulletSystem.cpp:471-475` 碎玻璃走 `Level::destroyBlock`，由 `MCAPI Level::$destroyBlock` Hook 查询所在房间的 `allowGlassBreak`，关闭时直接拦截，开启时放行并记入 `dirtyBlocks`（完美支持“禁爆炸破坏 + 开碎玻璃”等任意组合）。**严禁通过取消 `AmmoHitBlockEvent` 防碎玻璃**（取消会导致子弹直接穿墙/穿玻璃继续飞行）；<br>③ **火焰蔓延**：燃烧弹按既定玩法仅针对实体，不在插件内新增额外运行时方块点火 Hook，仅在开服部署建议中关闭火焰蔓延（`/gamerule dofiretick false`）；<br>④ **直击免伤/免击退与爆炸溅射免击退**：子弹直击在 `EntityHurtByGunEvent::Pre` 取消即可一次性拦截燃烧、扣血与 `KnockBackModifier` 击退；爆炸溅射扣血由 `Player::$_hurt` 拦截，针对 `AmmoExplosion.cpp:182-183` 随后独立调用的 `lerpMotion + sendMotionPacketIfNeeded`，**`Actor::$lerpMotion`**（[LiteLDev/mcapi-requests#393](https://github.com/LiteLDev/mcapi-requests/issues/393)）**已合并关闭，随 LeviLamina `26.60.14` 导出**，从源头拒绝受保护玩家的爆炸冲量写入（详见 [14.4 节](#144-与-tacz-官方正式-sdkbeta2的对齐接入规划) 与 [16.2 节](#162-管理员模板上限与房主细粒度破坏开关爆炸--玻璃独立控制)）。 |
+| **子弹/爆炸物破坏地图与爆炸击退隔离** | **按房间模板上限 + 房主开关独立控制（不依赖固定全服一刀切）**：服主在 TaCZ 服务端配置中保持 `destroyGlass = true`、`explosiveAmmoDestroysBlock = true`，由 BedrockOps 按「`effective = template.allowX && host.enableX`」在服务端实时裁决（大厅与非对局区域恒为禁止破坏）：<br>① **爆炸地形破坏（独立开关，默认关闭）**：Hook `MCAPI ExplodeComponent::explode(Actor&, Vec3 const&)`，当房间有效 `allowExplosionDestroy == false`（或位于大厅/非对局区）时强制置 `mBreaksBlocks = false`、`mCausesFire = false`（完整保留粒子与音效）；若模板授权且房主开启为 `true`，则放行爆炸并通过 `ExplosionStartedEvent` / `BlockChangedEvent` 将受损原方块记入该房 `dirtyBlocks` 脏块表，便于对局结束热复用精准复原；<br>② **子弹碎玻璃（独立开关，默认关闭）**：经核实 TaCZ `v1.2.0-beta.2` `BulletSystem.cpp:471-475` 碎玻璃走 `Level::destroyBlock`，由 `MCAPI Level::$destroyBlock` Hook 查询所在房间的 `allowGlassBreak`，关闭时直接拦截，开启时放行并记入 `dirtyBlocks`（完美支持“禁爆炸破坏 + 开碎玻璃”等任意组合）。**严禁通过取消 `AmmoHitBlockEvent` 防碎玻璃**（取消会导致子弹直接穿墙/穿玻璃继续飞行）；<br>③ **火焰蔓延**：燃烧弹按既定玩法仅针对实体，不在插件内新增额外运行时方块点火 Hook，仅在开服部署建议中关闭火焰蔓延（`/gamerule dofiretick false`）；<br>④ **直击免伤/免击退与爆炸溅射免击退**：子弹直击在 `EntityHurtByGunEvent::Pre` 取消即可一次性拦截燃烧、扣血与 `KnockBackModifier` 击退；爆炸溅射扣血由 `Player::$_hurt` 拦截，针对 `AmmoExplosion.cpp:182-183` 随后独立调用的 `lerpMotion + sendMotionPacketIfNeeded`，**`Actor::$lerpMotion`**（[LiteLDev/mcapi-requests#393](https://github.com/LiteLDev/mcapi-requests/issues/393)）**已合并关闭，随 LeviLamina `26.60.14` 导出**，从源头拒绝受保护玩家的爆炸冲量写入（详见 [14.4 节](#144-与-tacz-官方正式-sdkbeta2的对齐接入规划) 与 [16.2 节](#162-管理员模板上限与房主细粒度破坏开关爆炸--玻璃独立控制)）。 |
 | **爆头与击杀武器识别（Kill Feed 图标源）** | 接入 **`TaCZ 1.2.0-beta.2+` 官方 SDK** 后，通过 `EntityHurtByGunEvent::Pre` 直接获取权威 `isHeadShot()`、`getHeadshotMultiplier()`、`getBaseAmount()`（**禁用已标 `@Obsolete` 的 `getAmount()`，因非爆头也会乘倍率**）、`getGunId()` 与 `getGunDisplayId()`，缓存供随后的 `Player::$_hurt` 免红屏致死拦截与正常击杀共同读取，并驱动配套客户端绘制**枪包自带 2D `hud` 枪械剪影图标**与爆头勋标（详见 [14.6 节](#146-局内-fps-专属-hud-与-hologramlib-配置规则)）。 |
 | **禁止房内拾取/丢弃/交互** | 监听 `PlayerPickUpItemEvent`、丢弃物品包、`PlayerInteractBlockEvent`（阻断打开地图装饰箱子、工作台、TaCZ 枪匠台），房间内设为 `GameType::Adventure` 冒险模式，防止任何地图污染。 |
 | **敌我阵营辨识** | 启用 `equipTeamArmorMarker` 时，给头盔槽强制穿戴不可脱下的红/蓝染色皮革帽（附带不可破坏与自定义名），并在聊天/计分板/悬浮名显示队色前缀；同时评估对 TaCZ 爆头伤害的护甲减伤影响（必要时保持无护甲减伤或统一红蓝双方完全等价护甲值，保证公平）。 |
@@ -777,10 +759,10 @@ stateDiagram-v2
 
 ## 8. 配置文件格式与 SQLite 数据库 Schema
 
-所有数据文件统一位于 `plugins/GameMOD-Tacz/`（由 `NativeMod::getDataDir()` 与 `getConfigDir()` 管理）：
+所有数据文件统一位于 `mods/BedrockOps/`（由 `NativeMod::getDataDir()` 与 `getConfigDir()` 管理）。下文配置与表结构含设计示例：
 
 ```text
-plugins/GameMOD-Tacz/
+mods/BedrockOps/
 ├── config/
 │   └── config.json          # 全局配置（全局大厅、默认规则、UI策略、TaCZ适配、测试开关）
 └── data/
@@ -790,7 +772,7 @@ plugins/GameMOD-Tacz/
     ├── armory.json          # 管理员上架的裸枪 / 成品枪 / 配件白名单 / 战术道具
     ├── kits.json            # 管理员预设套装（含可选预览箱坐标）
     ├── shop.json            # (规划中 M8) 枪械商城与物资中心商品目录（价格、币种、前置解锁、限购）
-    └── game.db              # SQLite3（WAL 模式：偏好 / 玩家方案 / 防崩快照 / 战绩 / 解锁与交易流水）
+    └── SQLite 数据库       # WAL 模式：偏好 / 玩家方案 / 战绩 / 解锁与交易流水
 ```
 
 ### 8.1 `config/config.json`
@@ -798,7 +780,7 @@ plugins/GameMOD-Tacz/
 ```json
 {
   "schemaVersion": 1,
-  "commandPrefix": "game",
+  "commandPrefix": "bo",
   "language": "zh_CN",
   "globalLobby": {
     "configured": false,
@@ -931,7 +913,7 @@ plugins/GameMOD-Tacz/
     "jipMaxProgressRatio": 0.75,
     "enforceTeamBalance": true,
     "afkKickSec": 45,
-    "emptyTeamForfeitSec": 15,
+    "emptyTeamForfeitSec": 0,
     "assistWindowSec": 5,
     "refillAmmoOnRespawn": true,
     "bonusMagOnKill": true,
@@ -1019,7 +1001,7 @@ plugins/GameMOD-Tacz/
 }
 ```
 
-### 8.4 SQLite Schema (`data/game.db`)
+### 8.4 SQLite Schema (服务端数据目录)
 
 开启 `PRAGMA journal_mode=WAL;` 与 `PRAGMA synchronous=NORMAL;` 确保并发读写与崩服安全：
 
@@ -1117,157 +1099,67 @@ CREATE TABLE IF NOT EXISTS match_history (
 
 ## 9. 指令体系与权限规划
 
-使用 LeviLamina `ll::command::CommandRegistrar` 注册主命令 `/game`（权限分级：`CommandPermissionLevel::Any` vs `CommandPermissionLevel::GameDirectors`）。
+LeviLamina `ll::command::CommandRegistrar` 注册主命令 `/bo`（`CommandPermissionLevel::Any`）；管理子命令另校验 OP 权限。独立停服命令 `/bostop` 使用 `CommandPermissionLevel::GameDirectors`。下表为实际入口；后文规划中的功能以 [使用指南](<../README.md>) 和当前实现为准。
 
 ### 9.1 玩家指令（所有人可用）
 
 | 指令 | 行为说明 |
 | --- | --- |
-| `/game` 或 `/game menu` | 向配套客户端下发 `OpenClientScreenPacket`，直接打开**玩家中心 / 房间大厅**（若已在房间等待区则打开等待区中枢） |
-| `/game list` | 聊天栏打印所有活跃动态房间、模式、人数、公开/密码状态与快捷加入提示（主要交互在配套客户端房间大厅完成） |
-| `/game create <templateId>` | 选择管理员发布的地图模板排队创建动态房间，实时推送排队名次与生成进度，完成后自动传送房主至等待区 |
-| `/game go <roomId\|roomName> [password]` | 加入指定活跃动态房间（密码房需校验密码）并传送至集结区 |
-| `/game spectate <roomId\|roomName\|6位房间码>` | 以观战模式进入允许观战的房间（**开启观战时无视房间密码、无视满员与开局进度**，关闭观战时拒绝） |
-| `/game code <6位房间码>` | **凭 6 位数字房间码直入房间**：无论房间是否设置密码，凭房主分享的 6 位房间码均可免密直接加入（仅当房主显式锁定「禁止其他真人加入（私密 AI 练枪）」时拒绝） |
-| `/game quit` | 退出当前房间，清空临时装备并统一传送回全局大厅 |
-| `/game ready` | 等待区内一键切换准备 / 取消准备（未选队或未选装时提示并自动呼出配套客户端对应面板） |
-| `/game ui [status]` | 查询当前连接的配套客户端协议版本、能力掩码与本机 HUD 状态（**已取消箱子/表单切换**） |
-| `/game loadout` | 在等待区或大厅快捷呼出配套客户端**可视化枪匠改枪台** |
-| `/game ping [player]` | 聊天栏查询本人或指定玩家的权威 `Ping` 延迟、抖动与丢包率（面向玩家统一显示为 `Ping`）；房内不传参同时列出本房全员 `Ping` |
-| `/game shop` / `/game supply` | 通过配套客户端快捷打开枪械商城或个人物资中心（无箱子/表单回退） |
+| `/bo` / `/bo menu` | 打开原生玩家中心，或在房内打开对应等待区界面。 |
+| `/bo list` | 查看活跃动态房间和房间码。 |
+| `/bo create <templateId> [mode] [isPrivate] [password]` | 按模板异步创建房间，显示铺图进度；完工后传送房主至集结区。 |
+| `/bo join <房间ID或6位房间码> [密码]` / `/bo go <房间ID或6位房间码> [密码]` | 加入动态房间。密码房始终验证密码；非房主不能加入私密 AI 练习房。 |
+| `/bo spectate <房间ID或6位房间码> [密码]` | 观战非私密的进行中对局。密码房始终验证密码；观战者不占参战席位。 |
+| `/bo quit` | 清空对局临时装备并回到全局大厅。 |
+| `/bo ready` / `/bo objective` | 切换准备状态，或在爆破目标区发起安装/拆除。 |
+| `/bo loadout` | 在大厅、等待区或符合条件的待复活阶段打开可视化枪匠台。 |
+| `/bo shop` / `/bo supply` / `/bo wallet`（别名 `/bo points`） | 打开枪械商城、物资中心，或查询击杀点与竞技币。对局内禁止打开商城和物资中心。 |
 
 ### 9.2 管理员指令（仅 OP 可用）
 
 | 指令 | 行为说明 |
 | --- | --- |
-| `/game template create <templateId> <displayName> <modes...>` | 进入地图模板制作模式（复用 `SetupSession` + `SetupVisualizer`）：用木斧框选结构包围盒，标注相对集结区、红蓝/中立出生点、占点/爆破点，并配置模板级破坏上限（`allowExplosionDestroy` / `allowGlassBreak`） |
-| `/game template edit <templateId>` / `/game template remove <templateId>` / `/game template list` | 编辑、删除或查看已发布地图模板（**彻底替代旧版静态 `/game new` 常驻房间**） |
-| `/game template set <templateId> <key> <value>` | 修改模板级参数与上限开关（如 `allowExplosionDestroy true\|false`、`allowGlassBreak true\|false`、`maxPlayers`、`defaultMode`） |
-| `/game save` / `/game cancel` | 校验点位、自动导出 `.sgpk`（`StructGenPack` 二进制存档）并将所有点位换算为相对偏移落盘 / 放弃编辑 |
-| `/game force <start\|stop> <roomId>` | 强制立即开局 / 强制结束指定活跃动态房间并触发回收 |
-| `/gamestop [--force]`（及拦截原生 `stop`） | **优雅停服指令**：拒绝新连接 → 优雅踢出全部在线玩家 → 销毁 Bot → 高速清理全部非空动态地图槽位 → 落盘后退出 BDS（紧急情况 `--force` 跳过清理直接停服，下次开机由 `slot_ledger.json` 自动自愈） |
-| `/game setlobby` | 将 OP 当前所在**维度 + 坐标 + 朝向**设为全局大厅出生点（向后兼容快捷指令；未框选盒体时按 `protectRadius` 兜底保护） |
-| `/game lobby edit` | 进入全局大厅可视化编辑模式（复用 `SetupSession` + `SetupVisualizer`：信标重设出生点、木斧双角点框选 `globalLobby.bounds` 3D 保护盒体并实时渲染线框，`/game save` 保存、`/game cancel` 放弃） |
-| `/game lobby pos1\|pos2` | 免切背包快捷指令：以 OP 当前位置设置全局大厅保护区 3D 盒体的角点 1 / 角点 2（两点同维即自动规范化并启用 `globalLobby.bounds`，便于微调与自动化测试） |
-| `/game lobby radius <格数>\|clear\|info` | 调整未启用自定义盒体时的兜底保护半径（默认 `16` 格）/ 清除自定义 3D 盒体并退回半径模式 / 查看当前大厅出生点与保护区范围摘要 |
-| `/game armory add <category> <id> <displayName> [bare\|preset]` | 手持物品上架到军械库（自动抓取完整 TaCZ NBT）；支持 `import-chest <category>` 批量导入目标箱内全部配件/武器 |
-| `/game armory remove\|list [category]` | 下架或查看军械库条目 |
-| `/game kit create\|update <kitId> <displayName> [--from inv\|chest\|hand] [--default]` | 从 OP 背包、准星所指箱子或手持物品采集物品数据并创建/更新预设套装（`--from chest` 仅作一次性采集入库，不再绑定模板箱预览） |
-| `/game kit delete\|list` | 删除或列出预设套装 |
-| `/game shop add\|price\|toggle\|list ...` *(规划中 M8)* | 将已上架军械库单品、套装或补给物资配置为商城商品（设置币种、价格、前置击杀/依赖与限购） |
-| `/game currency give\|take\|set <player> <currency> <amount> [reason]` *(规划中 M8)* | 管理员发放/扣除竞技币或物资，强制记录 `player_economy_ledger` 审计流水 |
-| `/game bot add <room> [count=1] [easy\|normal\|hard] [red\|blue\|auto]` *(规划中)* | 向指定房间投放内置 `SimulatedPlayer` 战局假人（自动平衡队伍并从管理员预设套装池随机抽装，用于测试与人数补位） |
-| `/game bot remove\|clear\|list <room> [count]` *(规划中)* | 移除指定数量假人 / 清空房间内全部假人 / 查看房间在线假人与 AI 难度、当前抽取套装 |
-| `/game reload` | 热重载 `config.json`、`armory.json`、`kits.json`、`shop.json`（不中断正在进行的对局） |
+| `/bo admin` / `/bo admin form`（别名 `/bo form`） | 打开六标签原生管理面板或 Bedrock 管理表单，只供已通过客户端准入且不在房内的 OP。 |
+| `/bo template create <templateId> <displayName> [modes...]` | 制作地图模板：用区域框选仪标记边界，并标定集结点、复活点和玩法目标点。 |
+| `/bo template edit <templateId>` / `/bo template delete <templateId>` / `/bo template list` | 编辑、删除或查看已发布地图模板。 |
+| `/bo template rule <templateId> allowExplosionDestroy\|allowGlassBreak true\|false` | 设置模板级爆炸破坏或碎玻璃的上限；须由房主另行启用。 |
+| `/bo template maintenance <templateId> <true或false>` | 拒绝使用维护中的模板创建新房，不影响已经创建的房间。 |
+| `/bo setlobby` / `/bo lobby edit` | 设置全局大厅出生点、或用 3D 选点工具框选保护区。 |
+| `/bo save` / `/bo undo` / `/bo cancel` | 保存模板或大厅配置、撤销上一步、或放弃编辑。 |
+| `/bo force <start\|stop> <roomId>` | 强制开局或结束指定动态房间，仍受玩法点位、人数及装备约束。 |
+| `/bo armory add <category> <id> <displayName> [--bare\|--preset]` / `/bo armory import-chest <category> [slot]` | 从手持或目标箱子录入军械，可用 `auto` 自动分类。入库不等于上架商城。 |
+| `/bo armory price <id> <killPoints>` / `/bo armory remove <id>` / `/bo armory list [category]` | 设置击杀点要求、移除或查看军械库条目。 |
+| `/bo kit create\|update <kitId> <displayName> [--from inv\|chest\|hand] [--default]` / `/bo kit delete\|list` | 录入或管理预设套装；箱子只用于一次性采集，不绑定预览。 |
+| `/bo reload` | 重新加载配置。 |
+| `/bostop [--force]` | 拒绝新连接、销毁 Bot、断开玩家、清图并落盘退出；`stop` 同样走清图。`--force` 跳过清图，下次启动由 `slot_ledger.json` 恢复遗留槽位。 |
 
 ---
 
 ## 10. C++ 工程目录结构与构建配置
 
-### 10.1 目录规划 (`E:\code\LL3\Plugins\Game`)
-
-> 标注 `*(规划中)*` 的目录为配套客户端路线（M7–M9）的演进结构；当前已实现并纳入构建的是服务端源码 `src/`、`tests/` 与 `third_party/hologramlib/`。
+### 10.1 双端工程布局
 
 ```text
-E:\code\LL3\Plugins\Game\
-├── docs/
-│   ├── TECHNICAL_DESIGN.md              # 本技术设计文档（含服务端基线与配套客户端架构）
-│   └── VERIFICATION.md                  # 当前与历史版本实测范围记录
-├── lip.toml                             # lip format 4 清单（双端依赖 LL >=26.60.14 <26.61.0、TaCZ >=1.2.0-beta.2 <2.0.0）
-├── manifest.json                        # 服务端模板：HologramLib 必需，TaCZ >=1.2.0-beta.2（切换 beta.2 后按需设硬依赖或延迟加载）
-├── manifest-client.json                 # *(规划中 M7)* 客户端模板：platform=client，TaCZ >=1.2.0-beta.2
-├── version.json                         # 双端共用的构建版本、LL SDK 版本与修订号（LL 26.60.14 发版后切为 26.60.14001）
-├── xmake.lua                            # clang-cl + C++23 + LL SDK + SGPK 源码 + SQLite3 + JSON（规划支持 target_type=server|client）
-├── third_party/
-│   ├── hologramlib/
-│   │   └── include/hologramlib/...      # 公开 ABI 头文件，不链接 HologramLib.lib
-│   ├── sgpk/                            # *(待引入)* StructGenPack v1.3.0 纯 MIT 源码（include/ + src/ + miniz + LICENSE）
-│   └── tacz-sdk/                        # *(待引入)* TaCZ-Bedrock v1.2.0-beta.2+ 官方 SDK（include/tacz/api/ + lib/{server,client}/tacz.lib）
-├── src-common/                          # *(规划中 M7)* 双端共享：纯协议定义/编解码、能力掩码、经济/商城共享枚举
-├── src-client/                          # *(规划中 M7–M9)* 配套客户端模组
-│   ├── ClientEntry.h / .cpp             # 客户端 NativeMod 入口、版本门禁、连接生命周期清理
-│   ├── net/                             # ClientNetSession、协议握手、RTT 主动探针、快照缓存
-│   ├── ui/                              # ModalScene 宿主、玩家中心、可视化枪匠台、商城、物资中心
-│   ├── hud/                             # FPS HUD（顶部比分条 / Kill Feed / Tab 战绩板 / RTT 遥测条）
-│   └── integration/                     # TaCZ Client SDK 软联动（/DELAYLOAD:tacz.dll，实时属性快照）
-├── src/                                 # 当前服务端业务与核心实现（演进期共用或逐步拆分至 src-server/）
-│   ├── mod/
-│   │   ├── Entry.h / Entry.cpp          # NativeMod 入口 (load / enable / disable / unload) + ABI 版本校验
-│   │   └── MemoryOperators.cpp          # LeviLamina 统一内存分配运算符
-│   ├── core/
-│   │   ├── Types.h                      # Location / ArenaBounds / GlobalLobbyConfig
-│   │   ├── Config.h / Config.cpp        # config.json 读写与热重载
-│   │   ├── Base64.h / Base64.cpp        # BinaryNBT <-> Base64 编解码
-│   │   └── Logger.h                     # 原生模组日志封装
-│   ├── room/
-│   │   ├── RoomTypes.h                  # RoomConfig / RoomState / RoomPlayer / MatchRules
-│   │   ├── Room.h / Room.cpp            # 单房状态机、玩家进退、准备/超时/倒计时、JIP、AFK
-│   │   └── RoomManager.h / .cpp         # 多房注册表、玩家->房间映射、统一清理
-│   ├── mode/
-│   │   ├── IGameMode.h                  # 玩法模式策略接口
-│   │   ├── TeamDeathmatchMode.h / .cpp  # TDM 实现（计分/胜负/MVP）
-│   │   ├── ObjectiveRules.h / .cpp      # DOM / SND / FFA 规则机
-│   │   ├── SpawnSelector.h / .cpp       # 远离敌人 + 防重复 + 视线暴露选点算法
-│   │   └── SpawnVisibility.h / .cpp     # 基于方块碰撞视线的出生点暴露采样
-│   ├── setup/
-│   │   ├── SetupSession.h / .cpp        # 选点会话、工具栏、撤销栈、点位校验
-│   │   └── SetupVisualizer.h / .cpp     # HologramLib 3D 悬浮字/朝向箭头/边界框渲染
-│   ├── armory/
-│   │   ├── LoadoutTypes.h               # ArmoryItem / PresetKit / PlayerCustomLoadout
-│   │   ├── PackJson.h / TaczPackCatalog.* # TaCZ 枪包解析与兼容/弹容索引
-│   │   ├── TaczNbtCodec.h / .cpp        # ItemStack <-> BinaryNBT + TaCZ GunId/Attachment* 解析合成
-│   │   ├── WhitelistAuditor.h / .cpp    # 配件白名单 + Count 规范化 + 反篡改审计
-│   │   ├── WeaponProgression.h          # 击杀点查询与解锁门面
-│   │   ├── GunsmithSandbox.h / .cpp     # 沙盒隔离逻辑（官方 TaCZ 下等待正式授权接口保持关闭）
-│   │   └── ArmoryManager.h / .cpp       # 军械库与预设套装管理 + 箱子批量导入
-│   ├── economy/                         # *(规划中 M8)* 枪械商城目录、物资中心库存、原子交易服务
-│   ├── bot/                             # *(规划中)* 内置 SimulatedPlayer 战局假人：BotManager / BotController / BotCombatAI
-│   ├── arena/                           # *(规划中)* 模板动态开房引擎：TemplateStore / ArenaSlotAllocator / MapWorkerPool / MapTaskQueue / DirtyBlockTracker / GracefulShutdown
-│   ├── net/                             # *(规划中 M7)* 服务端自定义包网关、强准入握手校验、Peer 延迟采样与 HUD 广播
-│   ├── ui/
-│   │   ├── UiTypes.h                    # ClientDeviceCategory / UiStylePreference / ViewModels
-│   │   ├── DeviceDetector.h / .cpp      # BuildPlatform + InputMode 检测（供配套客户端布局/缩放适配）
-│   │   ├── IUiRenderer.h                # 客户端视图渲染抽象接口
-│   │   ├── ClientNativeUiRenderer.*     # 下发结构化 ViewModel 给配套客户端（全面取代原 Chest/Form 渲染器）
-│   │   ├── GameUi.h / .cpp              # 视图组装与通用操作回调编排
-│   │   └── UiRouter.h / .cpp            # 准入校验与渲染路由（强制收口至配套客户端；旧原型 Chest/Form 代码随 M7 移除）
-│   ├── hud/
-│   │   └── HudService.h / .cpp          # 纯数据包驱动配套客户端 FPS HUD（不再推送 ISidebar/IBossBar）
-│   ├── combat/
-│   │   ├── CombatEngine.h / .cpp        # 原生伤害拦截、友伤、助攻、复活、呼吸回血
-│   │   └── ArenaProtector.h / .cpp      # 越界检测、防破坏/爆炸拦截、防丢弃与防容器交互
-│   ├── storage/
-│   │   ├── JsonStorage.h / .cpp         # 房间 / 军械库 / 套装 / 商城原子写盘
-│   │   ├── SqliteDb.h / .cpp            # SQLite 连接与迁移管理 (WAL)
-│   │   └── PlayerSnapshotStore.h / .cpp # 原背包快照落盘、归还全局大厅、崩服自愈
-│   ├── command/
-│   │   └── GameCommand.h / .cpp         # /game 完整指令树与补全
-│   └── integration/
-│       ├── HologramLibFacade.h / .cpp   # 单例获取、ABI 检查、降级容错
-│       ├── TaczAdapter.h / .cpp         # TaCZ 存在性探测、容器读取、武器名与弹药补给
-│       ├── TaczCombatPolicy.h / .cpp    # 原生战斗策略占位（待官方 SDK 事件）
-│       └── TaczRuntimePolicy.h / .cpp   # 原生沙盒准入占位（待官方 SDK 授权）
-└── tests/
-    ├── unit/                            # C++ 离线单元测试（规则 / 选点 / 持久化 / 协议编解码）
-    └── e2e/                             # Be.D.D. 0.4.0 + bedboo 自动化测试套件 (Node.js 24+)
-        ├── package.json
-        ├── scripts/
-        │   └── deploy-mod.ps1           # 部署服务端 DLL（规划同步支持客户端 DLL 至测试克隆）
-        ├── lib/
-        │   ├── bedd-client.mjs          # 封装 BeDD WebSocket (kind=server / kind=client)
-        │   ├── bot-swarm.mjs            # 封装 bedboo 多机器人连接池 (offline + nethernet)
-        │   ├── ll-custom-packets.mjs    # 协议包协商辅助
-        │   └── real-client.mjs          # 真实客户端启停与状态等待封装
-        └── specs/                       # 建房、UI、菜单配装、实弹、多模式、预览与双端客户端用例
+assets/        # 品牌标志与主视觉横幅
+src/           # 服务端命令、房间、战斗、地图模板、军械与经济、OP 管理
+src-client/    # 配套客户端原生界面、HUD、TaCZ 检视与遥测
+src-common/    # 双端共享协议
+resources/     # 文案、功能物品、客户端图标与行为包／资源包
+third_party/   # HologramLib 公开 ABI、TaCZ 官方 SDK、StructGenPack 源码
+scripts/       # 版本校验与双端打包
+tests/         # C++ L0 与隔离 Be.D.D. 实机验收
 ```
+
+[xmake 构建配置](<../xmake.lua>) 在服务端与客户端目标之间切换，使用各自的清单模板与同一份版本记录。
 
 ### 10.2 构建和版本校验
 
-- [构建配置](<../xmake.lua>) 目标支持 **LeviLamina `>=26.60.14 <26.61.0`**（含已合入的 `mcapi-requests#393` `Actor::$lerpMotion` 导出；在 `26.60.14` 正式发版入库前，暂保 `26.60.13` 以维持可编译基线）。当前默认构建 `server` 目标（`clang-cl` + C++23，`LL_PLAT_S`）；HologramLib 通过公开头文件和运行时 ABI 接入，不链接其导入库；`StructGenPack (SGPK) v1.3.0`（纯 MIT）通过 `third_party/sgpk/` **源码编入**与主工程统一编译。引入配套客户端时参考相邻项目 `ServerListEnhancer` 增加 `target_type=server|client` 配置开关，两端**串行配置并分别打包**到 `bin/GameMOD-Tacz/`，避免混合目标宏与中间产物。
-- [版本记录](<../version.json>) 使用 `version`、`leviLaminaVersion`、`revision`。打包器核对 SDK 版本一致，按「`LL主版本.LL次版本.(LL补丁版本 × 1000 + 修订号)`」生成的身份须与 `version` 一致（`26.60.14` 修订 `1` 对应 `26.60.14001`；当前暂保 `26.60.13001` 待发版切换）。服务端与客户端模组共用同一版本号与协议协商版本。
+- [构建配置](<../xmake.lua>) 目标支持 **LeviLamina `>=26.60.14 <26.61.0`**（含已合入的 `mcapi-requests#393` `Actor::$lerpMotion` 导出；当前已切换至 `LeviLamina 26.60.14` / 预发布系列 `26.60.14001-beta2`）。当前默认构建 `server` 目标（`clang-cl` + C++23，`LL_PLAT_S`）；HologramLib 通过公开头文件和运行时 ABI 接入，不链接其导入库；`StructGenPack (SGPK) v1.3.0`（纯 MIT）通过 `third_party/sgpk/` **源码编入**与主工程统一编译。使用 `target_type=server|client` 切换构建目标，两端**串行配置并分别打包**，每侧产物均位于 `bin/BedrockOps/`，避免混合目标宏与中间产物。
+- [版本记录](<../version.json>) 使用 `version`、`leviLaminaVersion`、`revision` 和可选 `prerelease`。基础版本按「`LL主版本.LL次版本.(LL补丁版本 × 1000 + 修订号)`」计算；`prerelease` 存在且非空时须符合 SemVer 预发布标识符语法，并以 `-<prerelease>` 追加到基础版本。打包器核对完整版本与 `version`、[lip.toml](<../lip.toml>) 一致，并校验 SDK 版本。当前采用 `beta<TaCZ基线>-<YYYYMMDDHHmm>` 命名规则（`beta2` 代表基于 TaCZ `beta.2`，末尾为构建时间），SDK `26.60.14`、修订 `1` 对应 `26.60.14001-beta2-<YYYYMMDDHHmm>`。服务端与客户端共用模组版本和协议协商版本。
+- 发布归档为 `BedrockOps-server-v<version>.zip`（含 `BedrockOps/` 外层目录）和 `BedrockOps-client-v<version>.mcmod`（根目录平铺）。用 `pwsh -NoProfile -File scripts/build-release.ps1 -StampBuildTime` 更新预发布时间戳并构建双端。
 - **[lip.toml](<../lip.toml>)（`format = 4` 双端分发清单）**：在默认 `variant ""` 下通过 `side = "server"` 与 `side = "client"`（`win-x64`）同时声明 `github.com/LiteLDev/LeviLamina = ">=26.60.14 <26.61.0"` 与 `github.com/MRUIAW/TACZ-Bedrock = ">=1.2.0-beta.2 <2.0.0"`，并在 `preserve` 中保护服主 `config/` 与 `data/`；因 `HologramLib`（`github.com/Ieckseyr/HologramLib`）`v26.60.8` 标签内 `tooth.json` 版本号仍停在 `26.60.2`，暂不硬锁其 lip 范围，由 `manifest.json` 与启动 ABI 校验强制把关。
-- 打包器将构建身份填入[清单模板](<../manifest.json>)（及规划中的客户端清单 `manifest-client.json`）。服务端声明 `HologramLib` 为必需、`tacz` 接入 `beta.2+` SDK 后可设为硬依赖 `>=1.2.0-beta.2`（或保持可选并搭配 `/DELAYLOAD:tacz.dll` + `hasMod("tacz")` 守卫，便于离线冒烟）；客户端声明 `platform: "client"`。
-- **双端部署方式与分发**：配套客户端只包含展示界面、FPS HUD 与网络探针，**玩家无需安装 HologramLib**，但必须安装 `GameMOD-Tacz-Client` 与匹配的 `TaCZ-Bedrock >=1.2.0-beta.2` 及枪包；**M7+ 强制配套客户端模式下，未安装或版本不匹配的客户端一律拒绝进服，不做回退**。
+- 打包器将构建身份填入[服务端清单模板](<../manifest.json>)及[客户端清单模板](<../manifest-client.json>)。TaCZ 是双端硬依赖，客户端声明 `platform: "client"`，HologramLib 仅服务端需要。
+- **双端部署方式与分发**：配套客户端只包含展示界面、FPS HUD 与网络探针，**玩家无需安装 HologramLib**，但必须安装 `BedrockOps` 与匹配的 `TaCZ-Bedrock >=1.2.0-beta.2` 及枪包；**M7+ 强制配套客户端模式下，未安装或版本不匹配的客户端一律拒绝进服，不做回退**。
 
 ---
 
@@ -1297,7 +1189,7 @@ flowchart LR
     RUNNER["Node.js 24 测试编排器 / AI Agent<br/>(tests/e2e)"]
 
     subgraph BDS["Be.D.D. 托管 BDS (servers/tacz-e2e)<br/>online-mode=false, transport=nethernet, 127.0.0.1:19140"]
-        MODS["mods/: BeDD-server + HologramLib +<br/>TACZ-Bedrock + URDE + GameMOD-Tacz.dll"]
+        MODS["mods/: BeDD-server + HologramLib +<br/>TACZ-Bedrock + URDE + BedrockOps.dll"]
         SWS["Server WebSocket (kind=server)<br/>command / server / timescale"]
     end
 
@@ -1335,7 +1227,7 @@ flowchart LR
 
 1. **必须传 `--allow-firewall-prompt` 启动多模组测试服**：
    - Be.D.D. 文档明确规定：`BeDD.exe server start <name>` 一旦检测到 `mods\` 下存在除 `BeDD-server` 外的其他模组，会为避免 Windows 防火墙弹窗而**拒绝启动**。
-   - 本插件测试服必须安装 `BeDD-server` + `HologramLib` + `TACZ-Bedrock` + `URDE` + `GameMOD-Tacz`，因此启动脚本**必须传入 `--allow-firewall-prompt`**，同时通过 `server init` 默认的 `server-ip=127.0.0.1` 与 `BeDD-server` 的 `"loopbackOnly": true` 保证仅本机回环暴露。
+   - 本插件测试服必须安装 `BeDD-server` + `HologramLib` + `TACZ-Bedrock` + `URDE` + `BedrockOps`，因此启动脚本**必须传入 `--allow-firewall-prompt`**，同时通过 `server init` 默认的 `server-ip=127.0.0.1` 与 `BeDD-server` 的 `"loopbackOnly": true` 保证仅本机回环暴露。
 2. **测试服 LeviLamina 版本对齐**：
    - `BeDD.exe server init tacz-e2e` 使用 `lip` 安装 BDS 与 LeviLamina；联调前核对测试服为 BDS `1.26.60.6` 和 LeviLamina `>=26.60.14 <26.61.0`，确认 HologramLib `26.60.8+` 与客户端、服务端 `TaCZ-Bedrock >=1.2.0-beta.2` 均使用对应官方版，而不是旧兼容 DLL。
 3. **客户端克隆独立安装客户端模组，绝不污染基础实例**：
@@ -1356,11 +1248,11 @@ flowchart LR
 
 | 层级 | 运行耗时 | 依赖环境 | 覆盖用例 |
 | --- | --- | --- | --- |
-| **L0 · C++ 单元测试** | `< 3s` | 仅编译器（无需启游戏） | ① `/game new` 偶数与范围参数校验；② 五阶段状态机全分支迁移；③ `SpawnSelector` 远离敌人评分算法；④ `WhitelistAuditor` 配件白名单校验与 `Count != 1` 篡改拦截；⑤ Base64 / JSON / SQLite 读写与快照恢复逻辑。 |
-| **L1 · 服务端指令与多机器人逻辑 E2E** | `~25s` | `BeDD.exe server` + 2~4 个 `bedboo` 机器人 | ① `/game setlobby` 与 `/game new td 测试场 4 2 10 120`；② 单数上限 `/game new td 错误房 3` 被拒绝；③ 4 名机器人入房、选队平衡限制（3 人无法全挤红队）；④ `/game list` 满员红色/可加入绿色输出校验；⑤ 开启 `timescale: 10` 验证 120s 等待超时强制均分与赋予默认套装；⑥ 中途 `/game quit` 及断线重连后**原背包恢复 + 强制传回全局大厅**；⑦ 跨维度（主世界集结区 -> 下界战场）传送坐标校验。 |
-| **L2 · 配套客户端界面、选队与枪匠改枪 E2E** | `~60s` | `BeDD.exe server` + 1 个装有 `GameMOD-Tacz-Client` 的 `BeDD` 真客户端 (`slot 1`) + 1 个注册协议包的 `bedboo` 对手 | ① 验证大厅玩家中心、等待区选队/准备与预设套装客户端详情预览（含受保护大厅手持 3D 锁定检视与原库存不变）；② 验证可视化枪匠台预设二次改造与裸枪 6 槽装配、白名单校验与持久化（不再测试任何箱子/表单 UI）；③ 验证开局 `OpenClientScreenPacket(CloseAll)` 关闭残留面板，客户端 FPS HUD 正常接管。 |
-| **L3 · TaCZ-Bedrock 实战交火 E2E** | `~60s` | 同 L2（服务端与客户端均加载 `TACZ-Bedrock` + 默认枪包） | ① 开局收到完整 NBT 的 TaCZ 枪械与自动配发弹药；② 对同队机器人开火验证**友军免伤**；③ `look` 瞄准敌对机器人并 `button: attack/use` 实弹击杀，验证击杀数/比分更新、Killfeed、**无原版死亡界面**、3 秒后安全选点复活与 2.5s 出生保护；④ 脱战 5 秒验证呼吸回血；⑤ 达成目标击杀后进入 `Ending` 播报 MVP，8 秒后全员恢复原背包并统一传送回全局大厅。 |
-| **L4 · 配套客户端双端联动、硬准入与遥测 E2E** *(规划中 M7–M9)* | `~90s` | 服务端部署 `GameMOD-Tacz`；`slot 1` 同步部署 `GameMOD-Tacz-Client`；另有未注册模组包的 `bedboo` 对照客户端与已注册测试协议包的 `bedboo` 对手 | ① **硬性拒入验证**：未装配套客户端（未注册必需包或版本不匹配）的连接在进服/握手阶段直接被拒入并断开（无 Chest/Form 回退）；② 验证双端握手、目录增量同步与多人联调；③ 验证玩家中心、可视化枪匠台改枪提交与防篡改、商城幂等购买（连点不双扣）与物资中心扣减；④ 验证 `TelemetryPing/Pong` 与 `NetworkPeer` 聚合 RTT（含 `/game ping` 与 Tab 战绩板显示）；⑤ 验证客户端专属 FPS HUD 全量接管对局展示（Kill Feed / Tab 战绩板 / 模式条），且不再依赖或回退到服务端侧边栏/BossBar。 |
+| **L0 · C++ 单元测试** | `< 3s` | 仅编译器（无需启游戏） | ① 团队房人数与范围参数校验；② 五阶段状态机全分支迁移；③ `SpawnSelector` 远离敌人评分算法；④ `WhitelistAuditor` 配件白名单校验与 `Count != 1` 篡改拦截；⑤ Base64 / JSON / SQLite 读写与快照恢复逻辑。 |
+| **L1 · 服务端指令与多机器人逻辑 E2E** | `~25s` | `BeDD.exe server` + 2~4 个 `bedboo` 机器人 | ① `/bo setlobby`、模板选点与 `/bo create <模板ID> tdm`；② 验证团队人数上限；③ 4 名机器人入房、选队平衡限制（3 人无法全挤红队）；④ `/bo list` 满员红色/可加入绿色输出校验；⑤ 开启 `timescale: 10` 验证 120s 等待超时强制均分与赋予默认套装；⑥ 中途 `/bo quit` 及断线重连时**清理临时物品并返回全局大厅**；⑦ 跨维度（主世界集结区 -> 下界战场）传送坐标校验。 |
+| **L2 · 配套客户端界面、选队与枪匠改枪 E2E** | `~60s` | `BeDD.exe server` + 1 个装有 `BedrockOps` 的 `BeDD` 真客户端 (`slot 1`) + 1 个注册协议包的 `bedboo` 对手 | ① 验证大厅玩家中心、等待区选队/准备与预设套装客户端详情预览（含受保护大厅手持 3D 锁定检视与原库存不变）；② 验证可视化枪匠台预设二次改造与裸枪 6 槽装配、白名单校验与持久化（不再测试任何箱子/表单 UI）；③ 验证开局 `OpenClientScreenPacket(CloseAll)` 关闭残留面板，客户端 FPS HUD 正常接管。 |
+| **L3 · TaCZ-Bedrock 实战交火 E2E** | `~60s` | 同 L2（服务端与客户端均加载 `TACZ-Bedrock` + 默认枪包） | ① 开局收到完整 NBT 的 TaCZ 枪械与自动配发弹药；② 对同队机器人开火验证**友军免伤**；③ `look` 瞄准敌对机器人并 `button: attack/use` 实弹击杀，验证击杀数/比分更新、Killfeed、**无原版死亡界面**、默认 3 秒冷却后点击复活，以及 2.5s 出生保护；④ 脱战 5 秒验证呼吸回血；⑤ 达成目标击杀后进入 `Ending` 播报 MVP，8 秒后清理临时物品并传送回全局大厅。 |
+| **L4 · 配套客户端双端联动、硬准入与遥测 E2E** *(规划中 M7–M9)* | `~90s` | 服务端部署 `BedrockOps`；`slot 1` 同步部署 `BedrockOps`；另有未注册模组包的 `bedboo` 对照客户端与已注册测试协议包的 `bedboo` 对手 | ① **硬性拒入验证**：未装配套客户端（未注册必需包或版本不匹配）的连接在进服/握手阶段直接被拒入并断开（无 Chest/Form 回退）；② 验证双端握手、目录增量同步与多人联调；③ 验证玩家中心、可视化枪匠台改枪提交与防篡改、商城幂等购买（连点不双扣）与物资中心扣减；④ 验证 `TelemetryPing/Pong` 与 `NetworkPeer` 聚合 RTT（含 Tab 战绩板显示）；⑤ 验证客户端专属 FPS HUD 全量接管对局展示（Kill Feed / Tab 战绩板 / 模式条），且不再依赖或回退到服务端侧边栏/BossBar。 |
 
 ### 11.6 测试环境一键初始化与编排脚本骨架
 
@@ -1377,7 +1269,7 @@ BeDD.exe server init tacz-e2e `
 
 $serverDir = (BeDD.exe server path tacz-e2e).Trim()
 Write-Host "Server dir: $serverDir"
-# 注：在此将编译好的 GameMOD-Tacz.dll、HologramLib、TACZ-Bedrock(服务端)、URDE(服务端) 部署到 "$serverDir\mods\"
+# 注：在此将编译好的 BedrockOps.dll、HologramLib、TACZ-Bedrock(服务端)、URDE(服务端) 部署到 "$serverDir\mods\"
 
 # 2. 克隆真实客户端槽位 1 并配置 ClientServer 模式
 BeDD.exe instance clone --slot 1
@@ -1450,7 +1342,7 @@ try {
 
   // 验证 120s 超时强制开局（使用服务端 timescale=10 加速至 ~12 秒）
   await srv.call('timescale', { scale: 10 });
-  // ... 双方 /game go 攻坚训练场 -> 验证自动分配红蓝队 -> 倒计时归零进场 ...
+  // ... 双方 /bo go 攻坚训练场 -> 验证自动分配红蓝队 -> 倒计时归零进场 ...
   await srv.call('timescale', { scale: 1 });
 
   // 验证配套客户端界面呼出后读取客户端状态与 UI 栈
@@ -1470,7 +1362,7 @@ try {
 每次功能迭代或缺陷修复时，AI Agent 遵循固定闭环：
 1. **编译**：`xmake f -p windows -a x64 -m release && xmake`
 2. **L0 快速门禁**：运行 C++ 离线单元测试（秒级暴露逻辑/审计错误）。
-3. **部署**：`deploy-mod.ps1` 将新构建的 `GameMOD-Tacz.dll` 与 `manifest.json` 同步到 `C:\Users\WLK-GAMES\AppData\Local\BeDD\servers\tacz-e2e\mods\GameMOD-Tacz\`。
+3. **部署**：`deploy-mod.ps1` 将新构建的 `BedrockOps.dll` 与 `manifest.json` 同步到 `C:\Users\WLK-GAMES\AppData\Local\BeDD\servers\tacz-e2e\mods\BedrockOps\`。
 4. **L1/L2/L3/L4 自动化验证**：执行 `node --test tests/e2e/specs/*.test.mjs`，全部基于结构化断言（命令回显、数据包、状态快照、玩家坐标/背包 NBT）。
 5. **自动化取证**：若任一用例失败，自动收集服务端 `logs\console.log`、客户端 `logs\latest.log`、当前 `ui` 控件树文本，仅在客户端自绘 HUD/面板视觉异常时按需抓一张 `screenshot` 定位，修复后复跑至全绿。
 
@@ -1488,10 +1380,10 @@ try {
 2. **先查同级 `MCAPI` / `LLAPI` 合法替代**：核对同类的虚函数包装或 LeviLamina 扩展接口（例如见下表 12.2）。
 3. **一次性全量清点本阶段所需缺失符号**：把待编译目标中所有可能触及的 `MCNAPI` 函数一并编出完整 `LNK2019` 清单，统一收集 **MSVC 修饰名（Mangled Name，`?...@@...`）** 与 **所需成员变量的类名**（遵守官方上限：类 + 符号合计 `<= 64` 条），避免零散多次提 Issue。
 4. **按官方模板生成 `LiteLDev/mcapi-requests` Issue 草案**（参考同组织前例：[LiteLDev/mcapi-requests#352](https://github.com/LiteLDev/mcapi-requests/issues/352) 及仓库 `.github/ISSUE_TEMPLATE/request.yaml`）：
-   - **前提检查**：确认公开仓库 `https://github.com/owoser/GameMOD-Tacz` 已包含最新 `README.md`。
+   - **前提检查**：确认公开仓库 `https://github.com/owoser/BedrockOps` 已包含最新 `README.md`。
    - **字段规范**：
-     - `Title`：`Request symbols for GameMOD-Tacz`
-     - `### Mod`：`https://github.com/owoser/GameMOD-Tacz`
+     - `Title`：`Request symbols for BedrockOps`
+     - `### Mod`：`https://github.com/owoser/BedrockOps`
      - `### Platform`：`Server for Windows`（或配套客户端目标缺符号时填写 `Client for Windows`；注：官方下拉枚举固定为 `Server for Windows` / `Client for Windows` / `Client for Android`）
      - `### Justification`：精炼说明模组功能、为什么必须使用这些符号、为何现有 `MCAPI`/`LLAPI` 无法替代、实测 LeviLamina 版本与 `LNK2019` 报错（**严格控制在 200 tokens 以内**）。
      - `### Classes`：仅填需要直接访问成员变量的类名（每行 1 个，无则留空）。
@@ -1501,11 +1393,11 @@ try {
 #### 标准 `mcapi-requests` 提交模板（直接复用）
 
 ```markdown
-Title: Request symbols for GameMOD-Tacz
+Title: Request symbols for BedrockOps
 
 ### Mod
 
-https://github.com/owoser/GameMOD-Tacz
+https://github.com/owoser/BedrockOps
 
 ### Platform
 
@@ -1513,7 +1405,7 @@ Server for Windows
 
 ### Justification
 
-GameMOD-Tacz 是基于 LeviLamina + TaCZ-Bedrock 的枪战竞技小游戏服务端插件。<此处精炼说明业务需求、为何这些函数为唯一可靠路径、已有 MCAPI 替代为何不满足；实测 LeviLamina 26.60.xx 链接报 LNK2019。总字数 ≤ 200 tokens>
+BedrockOps 是基于 LeviLamina + TaCZ-Bedrock 的枪战竞技小游戏服务端插件。<此处精炼说明业务需求、为何这些函数为唯一可靠路径、已有 MCAPI 替代为何不满足；实测 LeviLamina 26.60.xx 链接报 LNK2019。总字数 ≤ 200 tokens>
 
 ### Classes
 
@@ -1526,7 +1418,7 @@ GameMOD-Tacz 是基于 LeviLamina + TaCZ-Bedrock 的枪战竞技小游戏服务�
 
 ### 12.2 核心接口 `MCAPI` / `MCNAPI` 预审计（目标 SDK：LeviLamina `>=26.60.14 <26.61.0`）
 
-下表已对照本机 `26.60.13` 头文件核验（其中 `Actor::$lerpMotion` 已合入 `mcapi-requests#393`，随 `26.60.14` 导出）：服务端既有符号已通过当前构建链接校验；客户端扩展符号先核对本机已缓存客户端头文件与同仓参考实现（`ServerListEnhancer` / `TaCZ-Bedrock`），**最终以 `26.60.14+` 双端实际编译链接为准**。
+下表已对照本机 `26.60.14` 头文件核验（其中 `Actor::$lerpMotion` 已合入 `mcapi-requests#393` 并随 `26.60.14` 导出）：服务端既有符号已通过当前构建链接校验；客户端扩展符号先核对本机已缓存客户端头文件与同仓参考实现（`ServerListEnhancer` / `TaCZ-Bedrock`），**最终以 `26.60.14+` 双端实际编译链接为准**。
 
 | 业务能力 | 推荐调用的已导出符号 | 导出状态 | 需避开的相邻 `MCNAPI` 陷阱 |
 | --- | --- | --- | --- |
@@ -1540,7 +1432,7 @@ GameMOD-Tacz 是基于 LeviLamina + TaCZ-Bedrock 的枪战竞技小游戏服务�
 | 事件与指令注册 | `ll::event::*`、`ll::command::CommandRegistrar` | `LLAPI` | 不再使用 `ll::form::SimpleForm` / `CustomForm` |
 | 双端自定义包协商与收发 | `ll::network::PacketBase<T>`、`PacketHandlerBase`、`Packet::canSendTo` / `canSendToServer`、`sendTo` / `sendToServer` | `LLAPI` / `LLNDAPI` | 核心包声明 **`Optional = false`**（严格校验），保证未装配套客户端在连接阶段即被拒绝进服，不做任何降级回退 |
 | 传输层 RTT 与丢包采样 | `ll::service::getNetworkSystem()` → `NetworkSystem::getPeerForUser(NetworkIdentifier const&)` → `NetworkPeer::getNetworkStatus()` | `LLNDAPI` / `MCAPI` / 纯虚 | 不读取未导出的连接内部私有结构，且须判空 `NetworkPeer*` |
-| 模板箱采集入库（仅 OP 上架） | `Level::getDimension` → `Dimension::getBlockSourceFromMainChunkSource` → `BlockSource::getBlockEntity` → `BlockActor::_getMainComponent` → 组件的 `getContainer` | BDS SDK | 仅用于 `/game armory import-chest` 与 `/game kit create --from chest` 一次性采数；不对 BDS 对象使用 C++ RTTI；不写容器；不再用于箱子预览 |
+| 模板箱采集入库（仅 OP 上架） | `Level::getDimension` → `Dimension::getBlockSourceFromMainChunkSource` → `BlockSource::getBlockEntity` → `BlockActor::_getMainComponent` → 组件的 `getContainer` | BDS SDK | 仅用于 `/bo armory import-chest` 与 `/bo kit create --from chest` 一次性采数；不对 BDS 对象使用 C++ RTTI；不写容器；不再用于箱子预览 |
 | 3D 选点 / 隐身 / 观战定向隐身 / 无红屏受击 | 启动时校验官方 `HologramLib.dll` 的 ABI 后调用纯虚接口（`IHologramText` / `IShapeDrawer` / `IPlayerVisibility` / `IViewOverride` / `IActorEffect`），不依赖 `.lib` | 官方前置 DLL | `ILocatorBar` 已移除，严禁调用；**`IPlayerVisibility::setHidden` 为全局隐藏，观战定向隐藏（参战者不可见、观战者互见）须使用 `IViewOverride::overrideEntity(..., EntityView{.hidden=true})`**；不再调用 `IContainerMenu` / `IContainerPreview` / `ISidebar` / `IBossBar` |
 | *(规划中)* 观战飞行、穿墙与防挡弹 | `Player::setAbility(AbilitiesIndex, bool)`（`MayFly` / `Flying` / `NoClip` / `Invulnerable` / 禁攻击交互）、`Actor::getAABB()` / `mBuiltInComponents->mAABBShapeComponent` | `LLAPI` / 公开组件 *(已核实 LL `26.60.13` 头文件)* | 不切原版 `GameType::Spectator`（否则隐藏快捷栏无法点击槽 8 撤离信标）；必须同步折叠 `AABBShapeComponent` 为 0 尺寸，避免 `TaCZ BulletSystem` 命中 `Adventure` 观战者成为隐形肉盾 |
 | 爆炸局部地形防炸/防点火与碎玻璃 | `ExplodeComponent::explode(Actor&, Vec3 const&)`（读取/修改 `mBreaksBlocks`、`mCausesFire`、`mExplosionPower`）、`Level::$destroyBlock`（碎玻璃逐房裁决） | `MCAPI` *(已核实 LL `26.60.13`)* | `ExplodeComponent::addAdditionalSaveData` / `readAdditionalSaveData` 为 `MCNAPI`，勿调用；**严禁取消 `AmmoHitBlockEvent` 防碎玻璃（会穿墙）** |
@@ -1573,14 +1465,14 @@ GameMOD-Tacz 是基于 LeviLamina + TaCZ-Bedrock 的枪战竞技小游戏服务�
 | 阶段 | 交付内容 | 自动化验收标准（Be.D.D.） |
 | --- | --- | --- |
 | **M0 · 脚手架与测试底座** | `xmake.lua`、`manifest.json`、HologramLib ABI 接入、SQLite/JSON 基础设施、`tests/e2e` 初始化脚本 + 3 项 Spike 结论落盘 | 插件成功加载，BeDD `ClientServer` + `bedboo` 连通 |
-| **M1 · 房间与通用选点 MVP** | 全局大厅 (`/game setlobby`)、`/game new` 与通用选点工具栏（含 HologramLib 3D 可视化）、跨维度支持、五阶段状态机（含 120s 超时强开）、原背包快照与崩服自愈 | 通过 `L0` + `L1` 全部用例（含 `timescale=10` 超时强开与断线回大厅） |
+| **M1 · 房间与通用选点 MVP** | 全局大厅 (`/bo setlobby`)、早期静态房间指令与通用选点工具栏（含 HologramLib 3D 可视化）、跨维度支持、五阶段状态机（含 120s 超时强开）、原背包快照与崩服自愈 | 通过 `L0` + `L1` 全部用例（含 `timescale=10` 超时强开与断线回大厅） |
 | **M2 · 军械库、预设套装与白名单底座** | 军械库单品上架（裸枪/成品枪/配件白名单/箱子批量采数）、预设套装采集入库与持久化（早期验证用的临时箱子/表单原型代码在 M7 全面清理退场） | 单测与 E2E 校验军械库/套装 CRUD 与完整 NBT 编解码无损 |
 | **M3 · 服务端改枪审计与自动配弹** | 玩家 5 套自定义方案、预设二次改造与裸枪 6 槽装配服务端引擎、`WhitelistAuditor` 配件白名单与兼容审计、弹药自动配发（交互入口由 M8 配套客户端可视化枪匠台全面接管） | 验证方案持久化、防篡改及拒绝未上架或不兼容配件 |
 | **M4 · 团队死斗战斗闭环** | `TeamDeathmatchMode`、TaCZ 伤害归属/友伤屏蔽/防破坏、无红屏无缝复活、智能防堵复活点、呼吸回血、MVP 结算与战绩入库 | 通过 `L3` 实弹交火全流程回归测试 |
 | **M5 · 扩展玩法** | 据点争夺 (`dom`)、爆破 (`snd`)、个人死斗 (`ffa`)、击杀点与武器解锁 | Be.D.D. 多人对局验证模式目标、结算及击杀点；解锁持久化与防重复扣费由单测验证 |
-| **M6 · TaCZ 官方 SDK 对接与自研爆炸/锁枪防护** *(待官方正式版发布)* | 接入官方 `GunItemBuilder`/`AmmoBoxItemBuilder`、`IGun::allowAttachment`/`getMaxAmmoCount`（上游 `#4` 已合入 `dev`）/`setAttachmentLock`、`EntityHurtByGunEvent::Pre`（含原生爆头）、`AmmoHitBlockEvent`、`IGunOperator::cancelReload`；并落地 GameMOD 自研的局部爆炸防破坏与友伤/无敌免爆炸击退（替代原 `#2`）及对局/预览枪械 `AttachmentLock` 封锁（替代原 `#1`） | L0–L3 回归全绿；真实客户端实弹验证原生爆头、装备构建、局部防炸保留特效与友军/无敌零爆炸击退，全程无私有 TaCZ 补丁依赖 |
-| **M7 · 配套客户端底座 + 强准入 + RTT + 大厅/等待区全面接管** *(规划中)* | `src-common/` 协议与握手（`Optional=false` 强制准入，未装客户端拒入无回退）、`target_type=client` 构建、双源 RTT 延迟与 `/game ping`、`ModalScene` 宿主、玩家中心（大厅选房/战绩/排行榜/设置）与等待区选队/准备/套装预览面板；**同时彻底清理移除服务端历史箱子/表单/侧边栏代码** | 通过 `L4` 强准入拒入拦截（未装客户端不得进服）、双端握手、RTT 探针与全客户端大厅/选队/预览交互验证 |
-| **M8 · 可视化枪匠台、枪械商城与物资中心** *(规划中)* | COD 风格三栏枪匠台（全面接管全部改枪流程：6 槽配件、TaCZ `AttachmentPropertyManager::computeGunSnapshot` 实时属性对比 + 安全大厅手持 3D 预览）、`data/shop.json` 商城、多币种钱包、物资中心库存与幂等交易流水 | 单测校验并发/重复幂等流水防双扣；`L2`/`L4` 验证枪匠保存白名单审计、购买扣费与物资使用 |
+| **M6 · TaCZ 官方 SDK 对接与自研爆炸/锁枪防护** *(待官方正式版发布)* | 接入官方 `GunItemBuilder`、原版 `ItemStack("tacz:ammo_box")` + Java `IAmmoBox` 弹药接口、`IGun::allowAttachment`/`TaczGateway::queryEffectiveMaxAmmo()`（上游 `#4` 已合入 `dev`）/`setAttachmentLock`、`EntityHurtByGunEvent::Pre`（含原生爆头）、`AmmoHitBlockEvent`、`IGunOperator::cancelReload`；并落地 BedrockOps 自研的局部爆炸防破坏与友伤/无敌免爆炸击退（替代原 `#2`）及对局/预览枪械 `AttachmentLock` 封锁（替代原 `#1`） | L0–L3 回归全绿；真实客户端实弹验证原生爆头、装备构建、局部防炸保留特效与友军/无敌零爆炸击退，全程无私有 TaCZ 补丁依赖 |
+| **M7 · 配套客户端底座 + 强准入 + RTT + 大厅/等待区全面接管** *(规划中)* | `src-common/` 协议与握手（`Optional=false` 强制准入，未装客户端拒入无回退）、`target_type=client` 构建、双源 RTT 延迟、`ModalScene` 宿主、玩家中心（大厅选房/战绩/排行榜/设置）与等待区选队/准备/套装预览面板；**同时彻底清理移除服务端历史箱子/表单/侧边栏代码** | 通过 `L4` 强准入拒入拦截（未装客户端不得进服）、双端握手、RTT 探针与全客户端大厅/选队/预览交互验证 |
+| **M8 · 可视化枪匠台、枪械商城与物资中心** *(规划中)* | COD 风格三栏枪匠台（全面接管全部改枪流程：6 槽配件、TaCZ `AttachmentPropertyManager::computeGunSnapshot` 离线 10 项属性对比 + `stat_mobility` 映射 `weight`、离线暂隐 `stat_recoil`、安全大厅手持 3D 预览读取完整缓存属性）、`data/shop.json` 商城、多币种钱包、物资中心库存与幂等交易流水 | 单测校验并发/重复幂等流水防双扣；`L2`/`L4` 验证枪匠保存白名单审计、购买扣费与物资使用 |
 | **M9 · 局内 FPS 专属 HUD 与全房遥测面板** *(规划中)* | 右上角 Kill Feed（TaCZ 枪械剪影 + 爆头图标）、按住 `Tab` 全房实时战绩板（含全员权威 `Ping` 列）、顶部模式进度 HUD、准星命中反馈、`Ping` / 抖动 / FPS 状态条 | `L4` 验证对局 HUD 接管、死亡与爆头播报、Tab 战绩板、`Ping` 标签展示、退出房间恢复大厅与无箱子/表单/侧边栏残留 |
 
 Android 端 LeviLamina/TaCZ 客户端支持及触屏专项验收取决于对应运行时正式可用，不是本 Windows x64 交付的兼容承诺。
@@ -1594,12 +1486,12 @@ Android 端 LeviLamina/TaCZ 客户端支持及触屏专项验收取决于对应�
 ### 14.1 双端协同原则、硬性准入与客户端零信任边界
 
 1. **同仓双目标，单版本线**：
-   - 在当前仓库内通过 `xmake.lua` 的 `target_type=server|client` 构建服务端 `GameMOD-Tacz.dll` 与配套客户端 `GameMOD-Tacz.dll`（客户端清单 `manifest-client.json` 声明 `platform: "client"`），共用 `version.json` 版本号。
-   - **客户端不安装 HologramLib**；服务端 HologramLib **仅保留** OP 选点 3D 可视化（`IHologramText`/`IShapeDrawer`）、复活隐身（`IPlayerVisibility`）与无红屏受击效果（`IActorEffect`），**不再用于任何玩家 UI、箱子预览或 HUD**。
+   - 在当前仓库内通过 `xmake.lua` 的 `target_type=server|client` 构建服务端 `BedrockOps.dll` 与配套客户端 `BedrockOps.dll`（客户端清单 `manifest-client.json` 声明 `platform: "client"`），共用 `version.json` 版本号。
+   - **客户端不安装 HologramLib**；服务端 HologramLib **仅保留** OP 选点 3D 可视化（`IHologramText`/`IShapeDrawer`）、观战可见性（`IViewOverride`）及无红屏受击效果（`IActorEffect`），**不再用于任何玩家 UI、箱子预览或 HUD**。
    - 对 `tacz` 采用可选依赖 + `/DELAYLOAD:tacz.dll` 软联动：未装 TaCZ 的纯测试客户端也能加载并验证客户端握手与 RTT；正式对战客户端安装 TaCZ 正式 SDK 后解锁枪械属性面板与本地资源索引读取。
 2. **强准入限制（`Optional = false` + 版本握手，严禁无客户端进入与回退）**：
-   - **没装客户端不得进入**：所有 `GameMOD-Tacz` 核心自定义数据包在 LeviLamina `PacketRegistrar` 中固定声明 **`Optional = false`**（参考 `TaCZ-Bedrock/src/net/PacketContract.cpp`）。未安装配套客户端（或未注册对应数据包）的玩家在进服协商阶段即被拒绝，**不存在无客户端回退通道**。
-   - **应用层版本/协议门禁**：允许连接的玩家必须在 `handshakeTimeoutMs`（默认 `5000ms`）内完成 `ClientHelloPacket` → `ServerWelcomePacket(accepted = true)` 握手且主协议版本一致；超时或版本不匹配时服务端立即调用断线接口踢出（`disconnect`），明确提示缺少或需更新 `GameMOD-Tacz` 客户端。
+   - **没装客户端不得进入**：所有 `BedrockOps` 核心自定义数据包在 LeviLamina `PacketRegistrar` 中固定声明 **`Optional = false`**（参考 `TaCZ-Bedrock/src/net/PacketContract.cpp`）。未安装配套客户端（或未注册对应数据包）的玩家在进服协商阶段即被拒绝，**不存在无客户端回退通道**。
+   - **应用层版本/协议门禁**：允许连接的玩家必须在 `handshakeTimeoutMs`（默认 `5000ms`）内完成 `ClientHelloPacket` → `ServerWelcomePacket(accepted = true)` 握手且主协议版本一致；超时或版本不匹配时服务端立即调用断线接口踢出（`disconnect`），明确提示缺少或需更新 `BedrockOps` 客户端。
    - **业务层二次锁死**：`Room::canJoin`、玩家中心、枪匠台、商城与物资中心均要求 `clientSession.verified == true`；**彻底取消箱子 UI、表单 UI、侧边栏的普通玩家回退模式**。
 3. **客户端零信任铁律**：
    - **客户端永远没有业务裁决权**：所有金币/击杀点余额、武器/配件解锁状态、消耗品库存、商城价格、配装白名单、房间状态与击杀/胜负判定 100% 由服务端计算并落盘 SQLite。
@@ -1645,21 +1537,21 @@ Android 端 LeviLamina/TaCZ 客户端支持及触屏专项验收取决于对应�
 基于已在 `ServerListEnhancer` 与 `TaCZ-Bedrock` 中验证通过的 LeviLamina 客户端路径构建轻量自绘 UI 框架：
 
 - **模态容器宿主**：
-  - 通过 `IClientInstance::getSceneFactory().createCommonDialogInfoScreen("GameMOD", "")` 创建空原版对话框场景，推入 `ISceneStack::pushScreen(scene, false)`。
+  - 通过 `IClientInstance::getSceneFactory().createCommonDialogInfoScreen("BedrockOps", "")` 创建空原版对话框场景，推入 `ISceneStack::pushScreen(scene, false)`。
   - Hook `UIScene::$renderGameBehind` 对自有模态返回 `true`（背景可保持模糊暗化或透明穿透，允许在大厅枪匠预览时直接看到手里举着的 3D 枪械），Hook `UIScene::$onScreenExit` / `ClientExitLevelEvent` 保证断线、切服或 `ESC` 关闭时彻底释放状态并清理本地缓存，绝不卡死鼠标焦点。
 - **绘制管线**：
   - 监听 `ll::event::BeforeUIRenderEvent`，通过 `MinecraftUIRenderContext` 虚表调用 `fillRectangle`、`drawText`、`drawImage`（配合资源包/内置图标纹理）与 `flushText` / `flushImages`，按 `ScreenView` 逻辑尺寸动态自适应 1080p/2K/4K 与窗口缩放，完整支持 Minecraft 字体及中文搜索输入。
 - **输入处理（避开 `MCNAPI` 陷阱）**：
   - 使用公开 `KeyInputEvent`、`MouseInputEvent` 和 `MCAPI UIScene::$handleTextChar` 驱动按钮悬停、点击、列表滚轮、分页、快捷搜索框及 `ESC` 返回；不触碰任何 `MCNAPI` 的 `UIScene::$handleButtonPress` 或 `$handlePointerLocation`。
-  - 默认快捷键规划（可在客户端本地设置重映射）：`F6` 打开/关闭玩家中心、`Tab` 按住呼出局内战绩板、等待区或大厅点击第 1 格指南针或执行 `/game` 由服务端发 `OpenClientScreenPacket` 呼出。
+  - 玩家执行 `/bo` 或使用大厅槽 5 战局终端打开相应原生界面；对局中按住 `Tab` 查看战绩板。
 
 #### 2) 核心功能界面布局（全面替代原箱子与表单）
 
 | 界面模块 | 界面结构与核心交互 | 数据来源与安全约束 |
 | --- | --- | --- |
-| **玩家中心 (Player Center)** | 顶部导航 Tab：总览 / 房间大厅 / 个人战绩 / 排行榜 / 设置。<br>· **房间大厅**：卡片式展示动态房间模式（TDM/DOM/SND/FFA）、人数、阶段状态、当前地图、**观战状态徽章（`可观战 · N人` / `禁止观战`）**、6 位房间码输入框与选图开房入口；选中房间后提供明确双操作按钮——**「加入战斗」**与**「观看对局」**（开启观战时无论是否设密均可直接点击观看，关闭观战时置灰提示）；<br>· **战绩与历史**：K/D/A、爆头率、胜率、最长连杀、最近 10 场对局及击杀点/竞技币余额；<br>· **本机设置**：FPS HUD 显示项、Kill Feed 位置、`Ping` 延迟条样式与热键绑定（无箱子/表单选项）。 | 战绩、房间、观战状态与榜单来自 `PlayerCenterSyncPacket`；加入战斗与观战准入均由服务端权威校验；客户端热键与显示开关存于客户端 `config/config.json`。 |
-| **等待区中枢 & 套装预览 (Waiting Hub)** | 进入房间或点击槽 0 指南针呼出：<br>· **阵营选择与平衡**：红/蓝阵营徽章卡片、实时人数与一键选队；<br>· **出战方案与套装预览**：卡片浏览管理员预设套装与个人 1~5 号方案，展示主/副枪 2D 剪影、配件摘要与「手持 3D 检视」，一键直达枪匠台；<br>· **准备与退房**：大按钮切换准备/取消准备、实时显示倒计时与超时进度条。 | 操作经 `WaitingRoomActionPacket` 发送至服务端校验状态机与队伍平衡；不再依赖模板箱或 `IContainerMenu`。 |
-| **可视化枪匠改枪台 (Gunsmith)** | **三栏 COD 枪匠布局（唯一改枪入口）**：<br>· **左栏**：自定义方案 1~5 切换、改名、从预设模板克隆、裸枪新建、设为当前出战；主武器 / 副武器 / 近战 / 战术切换；<br>· **中栏**：当前枪械 6 大配件槽（瞄具 / 枪口 / 握把 / 枪托 / 扩容弹匣 / 镭射）卡片 + 右下角可检索白名单配件列表（已解锁高亮 / 未解锁显示所需击杀点或跳转商城）；<br>· **右栏**：调用 TaCZ 官方 SDK `AttachmentPropertyManager::computeGunSnapshot()` 绘制**实时属性对比条**（RPM、单发伤害、穿甲、爆头倍率、有效射程、弹速、开镜时间、重量、消音距离、实际弹容，绿色增益/红色减益）；<br>· **实时 3D 预览联动**：在**受保护全局大厅或等待区**打开「手持检视」时，服务端临时在槽 0 刷新一把**锁定不可改 (`setAttachmentLock(true)`)、无弹不可开火 (`GunShootEvent` 拦截)、带安全快照**的展示枪，关闭即还原原背包；无需发放任何实体配件物品。 | 白名单配件、兼容关系与方案保存 100% 由服务端 `WhitelistAuditor` 审核并存 SQLite；预览展示枪走既有快照保护与 `ArenaProtector`，0 刷配件漏洞。 |
+| **玩家中心 (Player Center)** | 顶部导航 Tab：总览 / 房间大厅 / 个人战绩 / 排行榜 / 设置。<br>· **房间大厅**：卡片式展示动态房间模式（TDM/DOM/SND/FFA）、人数、阶段状态、当前地图、**观战状态徽章（`可观战 · N人` / `禁止观战`）**、6 位房间码输入框与选图开房入口；选中房间后提供明确双操作按钮——**「加入战斗」**与**「观看对局」**（仅开放进行中的非私密房间，密码房需提供正确密码）；<br>· **战绩与历史**：K/D/A、爆头率、胜率、最长连杀、最近 10 场对局及击杀点/竞技币余额；<br>· **本机设置**：FPS HUD 显示项、Kill Feed 位置、`Ping` 延迟条样式与热键绑定（无箱子/表单选项）。 | 战绩、房间、观战状态与榜单来自 `PlayerCenterSyncPacket`；加入战斗与观战准入均由服务端权威校验；客户端热键与显示开关存于客户端 `config/config.json`。 |
+| **等待区中枢 & 套装预览 (Waiting Hub)** | 完成独立阵营选择后进入双栏候场页：<br>· **阵营选择与平衡**：红/蓝阵营徽章卡片、实时人数与一键选队；<br>· **出战方案与套装预览**：卡片浏览管理员预设套装与个人 1~5 号方案，展示主/副枪 2D 剪影、配件摘要与「手持 3D 检视」，一键直达枪匠台；<br>· **准备与退房**：大按钮切换准备/取消准备、实时显示倒计时与超时进度条。 | 操作经 `WaitingRoomActionPacket` 发送至服务端校验状态机与队伍平衡；不再依赖模板箱或 `IContainerMenu`。 |
+| **可视化枪匠改枪台 (Gunsmith)** | **三栏 COD 枪匠布局（唯一改枪入口）**：<br>· **左栏**：自定义方案 1~5 切换、改名、从预设模板克隆、裸枪新建、设为当前出战；主武器 / 副武器 / 近战 / 战术切换；<br>· **中栏**：当前枪械 6 大配件槽（瞄具 / 枪口 / 握把 / 枪托 / 扩容弹匣 / 镭射）卡片 + 右下角可检索白名单配件列表（已解锁高亮 / 未解锁显示所需击杀点或跳转商城）；<br>· **右栏**：离线候选配装调用 TaCZ 官方 SDK `AttachmentPropertyManager::computeGunSnapshot()` 绘制**10 项实时属性对比条**（RPM、单发伤害、穿甲、爆头倍率、有效射程、弹速、开镜时间、重量、消音距离、实际弹容；`stat_mobility` 映射 `weight`，离线暂隐 `stat_recoil`，绿色增益/红色减益）；点击「手持 3D 检视」时从 `IGunOperator::fromLivingEntity(localPlayer).getCacheProperty()` 读取完整含后坐力属性的缓存；<br>· **实时 3D 预览联动**：在符合条件的大厅或等待区检视时，服务端在槽 0 发放无弹展示枪。允许改装时可使用 TaCZ 原生 `Z` 键；退出回收临时枪与配件。 | 白名单配件、兼容关系与方案保存 100% 由服务端 `WhitelistAuditor` 审核并存 SQLite；检视期间由 `ArenaProtector` 等约束临时物品，保存前复验配件。 |
 | **枪械商城 (Armory Shop)** | **分类货架 + 详情购买页**：<br>· 分类：主武器、副武器、近战、战术道具、战术配件、预设套装、补给物资；<br>· 支持按名称/口径/标签搜索、按价格排序、仅看可购买筛选；<br>· 商品卡片显示币种图标（击杀点 / 竞技币）、折扣/原价、前置条件（如需先解锁基础枪）、限购余量；<br>· 点击购买弹出二次确认（核对 `expectedUnitPrice` + `txNonce`），到账立即解锁对应枪械/配件或入账物资中心。 | 价格与上架目录完全由服务端 `data/shop.json` 权威下发；交易核验在服务端 SQLite 事务内执行。 |
 | **物资中心 (Supply Center)** | **永久装备库 + 局外消耗品仓库**：<br>· **永久资产页**：汇总玩家已解锁的所有枪械、配件与套装，显示来源（商城购入 / 击杀点解锁 / 管理员发放），支持点击「去枪匠台装配」直接跳转；<br>· **消耗/功能物资页**：管理补给券、备弹增强包、双倍击杀点卡（限时/限场次）、局前战术补给包等，显示当前余量、有效期与激活状态，支持一键在等待区或大厅启用下一局生效。 | 物资发放、消耗扣减与激活均记录 `player_economy_ledger` 审计流水，禁止客户端单方面修改。 |
 
@@ -1669,29 +1561,33 @@ Android 端 LeviLamina/TaCZ 客户端支持及触屏专项验收取决于对应�
 
 官方 **[TaCZ-Bedrock `v1.2.0-beta.2`](https://github.com/MRUIAW/TACZ-Bedrock/releases/tag/v1.2.0-beta.2)（`main` `20cacd6`）已正式发布完整 Phase 1–4 C++ API SDK（`TACZ-Bedrock-sdk-windows-x64.zip`，命名空间 `tacz::api`）**；此前提交的 [#4](https://github.com/MRUIAW/TACZ-Bedrock/issues/4) 已由上游完成并关闭（`completed`），`#1`/`#2`/`#3` 为 `not_planned` 由本模组按下方方案自研落地。双端按以下方式**免魔改、仅走官方导出符号与公开 BDS `MCAPI`** 接入：
 
+- **强制抽象层隔离（Anti-Corruption Layer）**：所有 `tacz::api::*` 头文件引用与调用必须严格收口在服务端 `src/integration/TaczGateway.{h,cpp}` 与客户端 `src-client/integration/ClientTaczGateway.{h,cpp}`；`armory/`、`combat/`、`bot/`、`room/`、`src-client/ui/`、`src-client/hud/` 等业务模块严禁直接 `#include "tacz/api/..."`，也不得暴露 `GunModifierSnapshot`、`AttachmentCacheProperty` 等易变/临时类型，统一通过 BedrockOps 自有稳定结构体与 Gateway 交互。TaCZ SDK 升级、字段搬迁或接口删除只在对应 Gateway 内消化。
+- **长期稳定接口约束**：禁止使用已知非 Java 1.2.0 临时接口 `AmmoBoxItemBuilder`、`DefaultAssets::isEmpty*`、`TimelessAPI::getRecipe`、`ResourceManager::reload`；弹药箱统一用原版 `ItemStack("tacz:ammo_box")`，再经 Java 正式接口 `IAmmoBox::setAmmoId` / `setAmmoCount` / `setAmmoLevel` 写入；判空直接比对 `DefaultAssets::emptyGunId()` 等正式空值。`IGun::getMaxAmmoCount` 必须封装在 `TaczGateway::queryEffectiveMaxAmmo()`，并保留 `TimelessAPI::getCommonGunIndex(gunId)->ammoAmount` + 枪包 `extended_mag_ammo_amount` 的回退路径，以免未来实现搬迁至 `AttachmentDataUtils` 或移除时影响业务；`AttachmentCacheProperty` 字段读取必须封装在 `ClientTaczGateway` 内，防止未来改为 Java 风格 `getCache(key)` 破坏业务层。
+
 1. **客户端接入（`lib/client/tacz.lib`，可选 `/DELAYLOAD:tacz.dll`）**：
-   - 使用 `tacz::api::TimelessAPI` 读取本地已加载枪包元数据（名称、图标路径、类型、简介），减少服务端同步冗余文本；
-   - 使用 `tacz::api::item::builder::GunItemBuilder`（支持 `build()` / `forceBuild()`、`putAllVirtualAttachment`、`setHeatData`）在内存中构造临时 `ItemStack` 并传入 `tacz::api::modifier::AttachmentPropertyManager::computeGunSnapshot(gun)`，在客户端枪匠台零网络延迟实时预览配件组合属性（最终保存仍由服务端重算并验真）；
-   - **已知 SDK 字段缺口（`GunModifierSnapshot` vs 11 项属性条）**：核对 `beta.2` `AttachmentPropertyManager.h:20-45` 与 `src/api/AttachmentCacheApi.cpp:165-177`，`computeGunSnapshot(gun)` 内部已调用 `internal::evaluate(gun, LogicalSide::SERVER)` 计算完整缓存，但仅返回 **10 项**数值（`rpm`、`damage`、`effectiveRange`、`headshotMultiplier`、`armorIgnore`、`ammoSpeed`、`aimTime`、`weight`、`silenceDistance`/`useSilenceSound`、`maxAmmoCount`），**未包含 `recoil`（俯仰/偏航后坐力）、`inaccuracy`（扩散）与 `moveSpeed`（移速倍率）**，且写死了 `LogicalSide::SERVER`（远端客户端未读取 `activeServerConfig()` 倍率）。当前 `stat_mobility` 先映射 `weight`；**手持 3D 检视**时可从 `IGunOperator::fromLivingEntity(localPlayer).getCacheProperty()` 读取完整 `AttachmentCacheProperty`（含 `recoil` 与 `moveSpeed`）；离线候选配装对比的后坐力条待决定是否向上游申请导出无副作用只读 `evaluateCacheProperty(gun)` / 扩充 `GunModifierSnapshot` 后补齐；
-   - **远端客户端 `ItemStack` 生命周期铁律（已核对 TaCZ `beta.2`）**：客户端线程在帧钩子或回调中构造/复制临时 `ItemStack` 前，必须用 `ItemRegistryManager::ScopedItemRegistry` 绑定当前 `localPlayer->getLevel().getItemRegistry()`；从二进制 NBT 重建预览物品必须使用 `stack.reinit(id, count, aux)` + `stack.setUserData(tag->clone())`（**严禁在远端客户端调 `ItemStack::fromTag`，否则触发 BDS 断言**）；且**严禁跨帧持有 `ItemStack` 副本**（跨帧只保存 NBT 字节与配置键，避免进服/切图崩溃）。
+    - `ClientTaczGateway::previewGunStats()` 在 `beta.2` 先封装 `tacz::api::modifier::AttachmentPropertyManager::computeGunSnapshot(gun)`，向业务层返回 BedrockOps 自有稳定属性结构；可选叠加本地枪包 JSON 算术值 `(base + Σaddend) * (1 + Σpercent) * Πmultiplier`，在离线态支持完整属性并免疫未来删除 `computeGunSnapshot`。客户端枪匠台只消费 `previewGunStats()` 的 10 项属性对比（`stat_mobility` 映射 `weight`，离线暂隐 `stat_recoil`）；
+    - 手持 3D 检视直接由 `ClientTaczGateway` 读取 `tacz::api::entity::IGunOperator::fromLivingEntity(localPlayer).getCacheProperty()`，并将 `AttachmentCacheProperty` 字段转换为稳定结构体；待上游开放 Java 同款 `AttachmentCacheProperty::eval(gun, gunData)` 后，仅在 `ClientTaczGateway.cpp` 单点切换即可，业务 UI 无需改动（最终保存仍由服务端重算并验真）；
+    - 使用 `tacz::api::TimelessAPI` 读取本地已加载枪包元数据（名称、图标路径、类型、简介），减少服务端同步冗余文本；
+    - `ClientTaczGateway` 在内部使用 `tacz::api::item::builder::GunItemBuilder`（`build()` / `forceBuild()`、`putAllVirtualAttachment`、`setHeatData`）构造临时 `ItemStack`，再交给 `previewGunStats()`；业务模块不直接接触 SDK builder 或快照类型；
+    - **远端客户端 `ItemStack` 生命周期铁律（已核对 TaCZ `beta.2`）**：客户端线程在帧钩子或回调中构造/复制临时 `ItemStack` 前，必须用 `ItemRegistryManager::ScopedItemRegistry` 绑定当前 `localPlayer->getLevel().getItemRegistry()`；从二进制 NBT 重建预览物品必须使用 `stack.reinit(id, count, aux)` + `stack.setUserData(tag->clone())`（**严禁在远端客户端调 `ItemStack::fromTag`，否则触发 BDS 断言**）；且**严禁跨帧持有 `ItemStack` 副本**（跨帧只保存 NBT 字节与配置键，避免进服/切图崩溃）。
 2. **服务端正式对齐（基于已发布的 `TaCZ-Bedrock v1.2.0-beta.2` SDK）**：
-   - **事件注册时序**：TaCZ 在其 `load()` 阶段向 LeviLamina `EventBus` 注册全部事件 ID（未注册时 `emplaceListener` 返回空指针），GameMOD 务必在 **`enable()`（确认 TaCZ `load()` 之后）**注册全部监听器；
-   - **物品构建与规则校验（上游 `#4` 已在 `beta.2` 完成）**：使用 `GunItemBuilder` / `AmmoBoxItemBuilder` 生成规范物品；直接调用修复后的 `IGun::allowAttachment`（含 `#tag` 展开、槽位转接座与大写槽位后缀修复）和 `IGun::getMaxAmmoCount`（含扩容弹匣与枪械专属覆写）替换自维护解析逻辑。注意 `beta.2` 中 `DefaultAssets` 默认配件 ID 已从 `tacz:empty` 改为 `tacz:sight_sro_dot`，`GunTabType` 新增 `DMR`；
+   - **事件注册时序**：TaCZ 在其 `load()` 阶段向 LeviLamina `EventBus` 注册全部事件 ID（未注册时 `emplaceListener` 返回空指针），BedrockOps 务必在 **`enable()`（确认 TaCZ `load()` 之后）**注册全部监听器；
+   - **物品构建与规则校验（上游 `#4` 已在 `beta.2` 完成）**：枪械使用 `GunItemBuilder` 生成规范物品；弹药箱使用原版 `ItemStack("tacz:ammo_box")`，再调用 Java 正式接口 `IAmmoBox::setAmmoId` / `setAmmoCount` / `setAmmoLevel`；直接调用修复后的 `IGun::allowAttachment`（含 `#tag` 展开、槽位转接座与大写槽位后缀修复）和经 `TaczGateway::queryEffectiveMaxAmmo()` 封装的弹容查询（含扩容弹匣与枪械专属覆写）替换自维护解析逻辑。注意 `beta.2` 中 `DefaultAssets` 默认配件 ID 已从 `tacz:empty` 改为 `tacz:sight_sro_dot`，`GunTabType` 新增 `DMR`；
    - **战斗归因、爆头与前置拦截**：由 `TACZ_API` 导出 `EntityHurtByGunEvent::Pre/Post` 与 `EntityKillByGunEvent`：
      - **直击前置拦截（`Pre` 取消）**：核对 `BulletSystem.cpp:742-777`，在 `Pre` 取消事件会直接 `return`，**一次性跳过 `igniteEntity` 点燃、普通+穿甲两段扣血、子弹 `KnockBackModifier` 击退以及直击引发的爆炸**，可用于干净拦截直击友伤、出生无敌与保护区伤害；
      - **⚠️ 禁用 `getAmount()`**：核对 `EntityHurtByGunEvent.h`，`getAmount()` 为对齐 Java 遗留行为已标 `@Obsolete`，**无论是否爆头恒返回 `baseAmount * headshotMultiplier`**；服务端必须改读 **`getBaseAmount()`**、`isHeadShot()`、`getHeadshotMultiplier()`（`Pre` 阶段实际伤害按 `isHeadShot() ? base * mult : base` 计算；`Post` 的 `getBaseAmount()` 已乘过爆头倍率）；
-     - **免红屏复活爆头缓存**：`EntityKillByGunEvent` 仅在受害者触发原版死亡（`isDead() || !isAlive()`）时发布；因 GameMOD 拦截致死伤害实现免红屏无缝复活，必须在 **`EntityHurtByGunEvent::Pre`** 阶段缓存子弹关联的 `isHeadShot()`、`getGunId()` 与 `getGunDisplayId()`，供随后的 `Player::$_hurt` 致死拦截与正常击杀共同读取；
+     - **免红屏复活爆头缓存**：`EntityKillByGunEvent` 仅在受害者触发原版死亡（`isDead() || !isAlive()`）时发布；因 BedrockOps 拦截致死伤害实现免红屏无缝复活，必须在 **`EntityHurtByGunEvent::Pre`** 阶段缓存子弹关联的 `isHeadShot()`、`getGunId()` 与 `getGunDisplayId()`，供随后的 `Player::$_hurt` 致死拦截与正常击杀共同读取；
      - **⚠️ 禁止取消 `AmmoHitBlockEvent` 防碎玻璃**：核对 `AmmoHitBlockEvent.h` 与 `BulletSystem.cpp:986-989`，取消 `AmmoHitBlockEvent` 会跳过整次命中且不移除子弹（**子弹直接穿墙/穿玻璃继续飞行**）；该事件仅作只读命中遥测，不用于防破坏。另可接入 `GunShootEvent` 与 `IGunOperator::cancelReload()`；
    - **内置假人枪战驱动（`IGunOperator`）**：经核对 `Shooter.cpp`，`SimulatedPlayer` 满足 `actor.isPlayer() == true`，服务端可直接通过 `IGunOperator::fromLivingEntity(bot)` 调用 `initialData()` / `draw()` / `aim(bool)` / `shoot(pitch, yaw)`（**跳过蓄力许可检查且不消耗蓄力进度**）/ `reload()` / `bolt()` / `melee()` 驱动内置假人发射真实 `tacz:bullet` 弹体，无需任何假人客户端数据包（详见[第 15 节](#15-内置战局假人与-ai-补位系统botmanager)）。
-3. **原上游 `#1` / `#2` 需求的 GameMOD 自研落地方案（零 TaCZ 私有补丁）**：
+3. **原上游 `#1` / `#2` 需求的 BedrockOps 自研落地方案（零 TaCZ 私有补丁）**：
    - **方案 A · 替代原 `#1`（`GunRefitEvent::Pre` 服务端改枪前事件）——官方 `AttachmentLock` 全封锁 + 自研枪匠台**：
-     - **架构分工**：彻底弃用原生 `Z` 键 3D 改枪沙盒，并**全面取消箱子菜单与表单改枪**。全部配装、选配件与方案编辑统一由 GameMOD 配套客户端三栏 COD 风格可视化枪匠台全面接管，全部配件白名单校验、解锁核验与方案保存走 GameMOD 自定义协议 + 服务端 `WhitelistAuditor`，根本不经由 TaCZ `RefitRequestPacket`。
-     - **服务端强封锁（已核实 TaCZ `beta.2` 源码）**：对所有**房间配发枪械**与**大厅/等待区手持 3D 预览枪**统一调用 **`IGun::setAttachmentLock(gun, true)`**（即 NBT `AttachmentLock = 1b`）。`Refit` 全部 6 种操作（`Install`、`Unload`、`InstallVirtual`、`SetVariant`、`SetAdapter`、`SetLaserColor`）均会前置检查 `hasAttachmentLock()` 并直接返回 `AttachmentRejection::Locked` / `Status::Refused`。
-     - **纵深防护与体验闭环**：服务端仍由 `ArenaProtector` 禁止向玩家房间背包发放散装 `tacz:attachment` 实体物品、阻断丢弃与外部容器转移，并通过 `GunShootEvent` / 0 弹匣确保大厅预览枪不可开火；M7+ 配套客户端额外在房间与预览态下屏蔽对锁定枪械触发原生 `Z` 改枪界面，提示/引导至 GameMOD 枪匠台。
+     - **架构分工**：旧沙盒和箱子/表单改枪已移除，配套客户端枪匠台统一管理方案；默认对局枪锁定改装，允许改装的检视枪有受控的原生 `Z` 键路径。
+     - **服务端强封锁（已核实 TaCZ `beta.2` 源码）**：对房间配发的枪械与不可改装的检视枪调用 **`IGun::setAttachmentLock(gun, true)`**（即 NBT `AttachmentLock = 1b`）。`Refit` 全部 6 种操作（`Install`、`Unload`、`InstallVirtual`、`SetVariant`、`SetAdapter`、`SetLaserColor`）均会前置检查 `hasAttachmentLock()` 并直接返回 `AttachmentRejection::Locked` / `Status::Refused`。
+     - **纵深防护与体验闭环**：服务端仍由 `ArenaProtector` 禁止向玩家房间背包发放散装 `tacz:attachment` 实体物品、阻断丢弃与外部容器转移，并通过 `GunShootEvent` / 0 弹匣确保大厅预览枪不可开火；可改装检视枪仅发放经审核的临时配件，服务端复查改装后才保存，退出检视时回收。
    - **方案 B · 替代原 `#2`（`AmmoExplodeEvent` 爆炸弹结算前事件）——`ExplodeComponent` 按房可配防炸 + `Actor::$lerpMotion` 击退源头拦截**：
      - **子方案 B1 · 按房间模板上限 + 房主开关裁决爆炸与碎玻璃（默认禁止，独立可配）**：
        - 经核对 TaCZ `beta.2` `src-server/server/AmmoExplosion.cpp:189-207`，爆炸弹地形与声光统一构造局部 `ExplodeComponent` 后调用 `effect.explode(*source, vec(center))`（音效改走 `tacz.explode` 64 格线性衰减，禁用原版爆炸声）；碎玻璃逻辑在 `BulletSystem.cpp:471-475` 中通过 `level.destroyBlock(...)` 执行。
-       - GameMOD 在纯小游戏专服中保持 TaCZ `destroyGlass = true`、`explosiveAmmoDestroysBlock = true`，通过两个 `MCAPI` Hook 实现按房间独立控制：
+       - BedrockOps 在纯小游戏专服中保持 TaCZ `destroyGlass = true`、`explosiveAmmoDestroysBlock = true`，通过两个 `MCAPI` Hook 实现按房间独立控制：
          1. **爆炸地形裁决（Hook `MCAPI ExplodeComponent::explode`）**：大厅与非对局区域恒为 `mBreaksBlocks = false, mCausesFire = false`；动态房间内按有效值 `template.allowExplosionDestroy && host.enableExplosionDestroy` 裁决（默认 `false` 禁炸保留粒子音效；开启时放行并记录 `dirtyBlocks` 供热复用精准复原）；
          2. **碎玻璃裁决（Hook `MCAPI Level::$destroyBlock`）**：独立按有效值 `template.allowGlassBreak && host.enableGlassBreak` 裁决（默认 `false`；模板允许时房主可自由开关，支持「禁爆炸破坏 + 开碎玻璃」等组合，破碎原方块同步记录 `dirtyBlocks`；**不通过取消 `AmmoHitBlockEvent` 实现**）。
        - **火焰蔓延**：不在插件侧新增额外燃烧弹方块点火 Hook，在 [README.md](<../README.md>) 开服建议中统一推荐 `/gamerule dofiretick false`。
@@ -1736,7 +1632,7 @@ sequenceDiagram
      - `>= 200 ms` 或丢包 `>= 2%` 或探针超时：`§c` 红色（高延迟/卡顿）
    - **展示入口（游戏内统一显示 `Ping`，不向普通玩家界面展示 `RTT` 专业术语）**：
      - 配套客户端：屏幕角标常驻 `Ping 28ms · ±3ms · 0.0% · 144 FPS`（可配置隐藏抖动/FPS 或仅战局显示，默认统一使用 `Ping` 字样）；`Tab` 战绩板表头固定为 `Ping`，每位玩家最右侧显示延迟数值（ms）与信号格；
-     - 服务端指令：`/game ping [player]` 在聊天栏输出 `Ping 28ms`（含可选抖动与丢包明细），便于排障与日志留档。
+     - 配套客户端在 HUD 与 `Tab` 战绩板显示 `Ping`，便于玩家查看。
 
 ---
 
@@ -1755,11 +1651,11 @@ sequenceDiagram
    - 服务端 HologramLib 仅保留 OP 选点 3D 悬浮字/边界框（`SetupVisualizer`）、复活期间隐身（`IPlayerVisibility`）与无红屏受击效果（`IActorEffect`）。
 3. **配套客户端定稿图标资产库（`resources/client/icons/`）**：
    - 风格锁定为**战地 × COD 融合军工扁平剪影风**，统一导出为 `64×64` RGBA 纯白直通 Alpha 遮罩 PNG（`a > 0` 像素恒为 `#FFFFFF`），由 `MinecraftUIRenderContext::flushImages` 动态着色且无黑边晕染；
-   - 清单：[resources/client/icons/manifest.json](<../resources/client/icons/manifest.json>)（`schemaVersion: 2`，共 **75 枚**，覆盖 Kill Feed 击杀与进阶勋标、HitMarker、8 大武器类别、枪匠 6 槽与 11 项属性对比栏、局内机制/物资中心 HUD、阵营徽章与战备状态、Ping 信号格、玩家中心/商城与四大模式徽章），**主爆头图标定稿为 `kill_headshot.png`（爆头 F · 弹道穿颅）**，由 `scripts/generate_client_icons.py` 确定性重建。
+   - 清单：[resources/client/icons/manifest.json](<../resources/client/icons/manifest.json>)（`schemaVersion: 2`，共 **75 枚**，覆盖 Kill Feed 击杀与进阶勋标、HitMarker、8 大武器类别、枪匠 6 槽与 **10 项**属性对比栏、局内机制/物资中心 HUD、阵营徽章与战备状态、Ping 信号格、玩家中心/商城与四大模式徽章），**主爆头图标定稿为 `kill_headshot.png`（爆头 F · 弹道穿颅）**，由 `scripts/generate_client_icons.py` 确定性重建。
 
 ---
 
-### 14.7 数据库与配置文件扩展（向后兼容现有 `game.sqlite3`）
+### 14.7 数据库与配置文件扩展（向后兼容既有 SQLite 数据）
 
 #### 1) `config/config.json` 新增区块草案
 
@@ -1865,7 +1761,7 @@ CREATE TABLE IF NOT EXISTS player_economy_ledger (
 ### 14.8 客户端侧与双端安全边界汇总
 
 1. **未装客户端或版本不匹配硬拒入**：核心包声明 `Optional = false` 在连接前即拦截未装客户端；若协议主版本或 `ClientHello` 不兼容，服务端直接回发 `ServerWelcomePacket(accepted = false)` 并断开连接（`disconnect`），明确提示安装或更新至匹配版本的配套客户端，**绝不降级放行**。
-2. **目录摘要一致性检查**：下单请求附带 `expectedUnitPrice` 与 `shopCatalogHash`；若管理员刚执行 `/game reload` 调价，旧页面请求直接安全失败并返回最新目录，避免按旧价扣费或产生客诉纠纷。
+2. **目录摘要一致性检查**：下单请求附带 `expectedUnitPrice` 与 `shopCatalogHash`；若管理员刚执行 `/bo reload` 调价，旧页面请求直接安全失败并返回最新目录，避免按旧价扣费或产生客诉纠纷。
 3. **纯小游戏专服背包归位边界**：作为专用枪战小游戏服，普通玩家不再维护原版生存背包快照；大厅或等待区触发「手持 3D 展示枪预览」退出、进出房间或断线重连后，直接清理展示枪/战局装备并恢复标准大厅或等待区工具栏，兼顾 0 刷配件漏洞与零高频快照刷盘开销。
 4. **反作弊边界**：服务端不依赖客户端上报的伤害、击中部位、弹道或玩家位置；客户端只负责界面交互、本地渲染与可信遥测展示。
 
@@ -1875,7 +1771,7 @@ CREATE TABLE IF NOT EXISTS player_economy_ledger (
 
 ### 15.1 设计目标与技术选型
 
-为满足**单人/少人实机测试凑人数**与**正式服低峰期自动补位**两类需求，同时避免依赖功能受限或版本脱节的第三方假人插件，GameMOD-Tacz 在服务端直接内置轻量 **`BotManager`（`src/bot/`）**，基于两套已核实的原生公开接口实现，**零第三方假人插件依赖、零新增 `MCNAPI` 阻塞**：
+为满足**单人/少人实机测试凑人数**与**正式服低峰期自动补位**两类需求，同时避免依赖功能受限或版本脱节的第三方假人插件，BedrockOps 在服务端直接内置轻量 **`BotManager`（`src/bot/`）**，基于两套已核实的原生公开接口实现，**零第三方假人插件依赖、零新增 `MCNAPI` 阻塞**：
 
 1. **BDS 原生 `SimulatedPlayer`（LL `26.60.13` 全部已导出）**：
    - 生命周期：`LLAPI SimulatedPlayer::create(...)`、`LLAPI simulateDisconnect()`、`LLAPI simulateRespawn()`；
@@ -1896,7 +1792,7 @@ CREATE TABLE IF NOT EXISTS player_economy_ledger (
      - **跳过 `PlayerSnapshotStore` 背包快照**与原坐标恢复（退出即销毁）；
      - **不写入 SQLite 战绩与经济表**：不参与全服排行榜、不累计击杀点/竞技币、不写入 `player_stats` / `player_wallets` / `player_economy_ledger`；真人玩家击杀 Bot 是否计入击杀点/战绩由房间或全局配置显式控制（默认**测试期可计局内比分与 Killfeed，不刷取永久经济奖励**，防止挂机刷分）。
 2. **自动补位与真人优先顶替（JIP 置换）**：
-   - **手动投放**：OP 可随时使用 `/game bot add <room> [count] [easy|normal|hard] [red|blue|auto]` 投放假人进行测试或凑局。
+   - **房主配置**：在等待区通过房主控制台设置 AI 开关、数量和难度，开局时由服务端配置假人。
    - **自动补位**：当房间配置 `rules.botFillTarget > 0`（受 `maxPlayers` 限制，团队模式自动按偶数对齐）且房内至少有 `1` 名真人玩家时，在进入 `Preparing` 倒计时或开局前自动按平衡队伍补齐假人至目标人数。
    - **真人优先顶替**：当房间已满（含 Bot）且有真人玩家请求加入（含 `Waiting`/`Preparing` 与允许 JIP 的 `InGame`）时，自动从目标队伍（或人数较多一队）平滑移除 `1` 名 Bot（执行 `simulateDisconnect()`），将槽位立即让给真人玩家。
    - **防空转与彻底清理**：一旦房间内**最后一名真人玩家退出**（仅剩纯 Bot），或对局结束（`Ending` 结束）/房间删除/插件卸载（`disable`）时，`BotManager` 立即调用 `simulateDisconnect()` 清理全部托管假人并注销映射，绝不遗留幽灵实体或让纯 Bot 房间空转耗费 CPU。
@@ -1934,7 +1830,7 @@ stateDiagram-v2
 AI 控制循环按固定低频节拍（如每 `4~5 tick` 做决策与寻路更新，交火期每 `2 tick` 做瞄准与射击判定）运行，分两阶段平滑演进：
 
 1. **基础底座（`SimulatedPlayer` 生命周期与移动）**：
-   - 完整落地 `BotManager` 生命周期、准入豁免、`/game bot` 指令、自动补位/真人顶替、从管理员 `kits.json` 随机抽装穿戴/手持、围绕敌方与地图点位寻路巡逻（`simulateNavigateToLocation` / `simulateNavigateToEntity`）、面朝敌方与近战攻击（`simulateLookAt` / `simulateAttack`）、以及完整的受伤/爆头/致死拦截/Killfeed/计分/复活/销毁闭环。
+   - 完整落地 `BotManager` 生命周期、准入豁免、房主控制台配置、自动补位/真人顶替、从管理员 `kits.json` 随机抽装穿戴/手持、围绕敌方与地图点位寻路巡逻（`simulateNavigateToLocation` / `simulateNavigateToEntity`）、面朝敌方与近战攻击（`simulateLookAt` / `simulateAttack`）、以及完整的受伤/爆头/致死拦截/Killfeed/计分/复活/销毁闭环。
 2. **枪战 AI 直驱（`TaCZ 1.2.0-beta.2+` 官方 SDK 已发布，可直接并入落地）**：
    - 在 `BotCombatAI` 中接入 `IGunOperator` 与方块视线射线检测（`BlockSource::clip`，杜绝隔墙透视锁头）：
      - 持枪后调用 `initialData()` + `draw()`；发现视线内敌方后计算目标躯干/头部方向并叠加难度散射角；
@@ -1949,16 +1845,9 @@ AI 控制循环按固定低频节拍（如每 `4~5 tick` 做决策与寻路更�
 
 ---
 
-### 15.5 管理指令与房间规则配置
+### 15.5 房主控制台与 AI 配置
 
-- **OP 快捷指令**：
-  - `/game bot add <room> [count=1] [easy|normal|hard] [red|blue|auto]`：立即生成并加入指定数量内置假人；
-  - `/game bot remove <room> [count=1]` / `/game bot clear <room>`：移除指定数量或清空该房全部假人；
-  - `/game bot list [room]`：列出在线假人名称、所属队伍、AI 难度与当前随机抽取的套装 ID。
-- **房间规则联动（`/game set <room> <key> <value>`）**：
-  - `botFillTarget`（整数，默认 `0` 关闭，上限不超过 `maxPlayers`）；
-  - `defaultBotDifficulty`（`easy` / `normal` / `hard`，默认 `normal`）；
-  - `botKitPool`（支持通过房间 JSON 或规则指令限定假人可用的管理员预设套装子集）。
+房主在候场通过槽 7 的 `bedrockops:host_console` 管理 AI 开关、数量与难度。AI 关闭时数量与难度不可调整；倒计时、进行中和结算阶段锁定对局规则与强制开局动作，不能踢出 AI。房间创建和启动分别经 `/bo create` 和房主控制台，也可由 OP 用 `/bo force start <roomId>` 请求开局。
 
 ---
 
@@ -1968,26 +1857,26 @@ AI 控制循环按固定低频节拍（如每 `4~5 tick` 做决策与寻路更�
 
 本模组明确为**专用枪战小游戏服务器**设计，全面淘汰旧版“服主手动搭建多个静态常驻房间”和“兼顾生存服原背包/野外破坏”的历史妥协：
 
-- **彻底替换静态房间（职责清晰边界）**：GameMOD 只负责房间模板框选导出、动态生成与回收清理，**不负责外部建筑/存档格式（如 `.mcstructure` / `.litematic`）的导入**——服主可自由使用第三方建筑插件（推荐 `CALL` 等）将地图建筑导入到世界模板制作区后，再用 GameMOD 框选发布为**地图模板**（统一采用 **[Cascatelle/StructGenPack](https://github.com/Cascatelle/StructGenPack)（`SGPK v1.3.0`，线格式 v1.1，纯 MIT 协议，源码接入）** 的 `data/templates/<templateId>.sgpk` + `<templateId>.json`），彻底取消旧版静态常驻房维护；玩家随时选图动态开房，多人可同时在各自独立的同图实例中开战，互不抢房、互不干扰。
+- **彻底替换静态房间（职责清晰边界）**：BedrockOps 只负责房间模板框选导出、动态生成与回收清理，**不负责外部建筑/存档格式（如 `.mcstructure` / `.litematic`）的导入**——服主可自由使用第三方建筑插件（推荐 `CALL` 等）将地图建筑导入到世界模板制作区后，再用 BedrockOps 框选发布为**地图模板**（统一采用 **[Cascatelle/StructGenPack](https://github.com/Cascatelle/StructGenPack)（`SGPK v1.3.0`，线格式 v1.1，纯 MIT 协议，源码接入）** 的 `data/templates/<templateId>.sgpk` + `<templateId>.json`），彻底取消旧版静态常驻房维护；玩家随时选图动态开房，多人可同时在各自独立的同图实例中开战，互不抢房、互不干扰。
 - **结构存储采用 `StructGenPack v1.3.0` 源码编入 + 放块采用原生 C++ 微批**：
   - **结构读写与压缩（源码接入）**：将零 BDS 依赖的 `StructGenPack v1.3.0` 源码（`include/sgpk/`、`src/*.cpp` 与内置 public domain/Unlicense `miniz`，命名空间 `sgpk`，全仓已于 `v1.3.0` 移除 AGPL/LGPL 集成工具、彻底转为纯 MIT 协议）放入 `third_party/sgpk/`，**随主工程 `clang-cl` + C++23 + `/MD` 统一编译**（避免跨静态库传递 `std::vector`/`std::string`/`std::filesystem::path` 的 STL ABI 差异）。获得 `16³` 分块 8 模式编码、1 MiB 分包 `miniz` deflate + CRC32 校验、突破 800 万格尺寸上限、多图单包随机访问，以及原生的 `liquids`（Section 6 含水层）与 `blockEntities`（Section 7 方块实体）独立段；不额外维护 `.mcstructure` 导入转码器。
     - *上游读写边界与超大地图预留*：上游 `v1.3.0` `Reader::open()` 一次性解压全部 Pack 且 `decode(index, grid)` 输出稠密 `std::vector<int32_t>`（常规图如 `256×112×256` ≈ 29 MB，后台线程无压力），`SgpkWriter` 仍会编码全空气 `16³` 块（`MODE_UNIFORM`）。因采用**源码接入**，若后续需要支持 `512×128×512`（≈ 134 MB 稠密网格）级超大地图，可直接将 `Reader::decodeChunk` 暴露为按 Pack 懒解压（如 4-Pack LRU）流式接口并顺手省略全空气块。
   - **世界放置与区块租约（吸收 `CALL 4.1.0→4.2.1` 实机经验，保留原生 C++ 优势）**：直接基于 LeviLamina `>=26.60.14` 原生 C++ 已导出接口（`TickingAreasManager::addTransientScopedArea`、`BlockSource::areChunksFullyLoaded`、`BlockSource::setBlock`、**`BlockSource::$getExtraBlock` / `$setExtraBlock` / `setExtraBlockSimple`**、`BlockActor::$load`）实现，**不依赖 `CALL` / `LSE` / 外部子进程，零新增 `MCNAPI`**：
-    - **不照搬脚本侧 `/fill` 合批与 `TargetHint`**：`CALL` 在 Node.js LSE 中因跨引擎调用极慢才拼装 3D 贪心 `/fill` 命令；GameMOD 位于 BDS C++ 进程内，直调 `BlockSource::setBlock(pos, *cachedBlockPtr, 0, ...)` 比拼命令字符串更快、无连锁更新且无状态语法限制；虚空槽位已知原本全空气，清理时直接按模板非空气坐标/宏块清空气即可。
+    - **不照搬脚本侧 `/fill` 合批与 `TargetHint`**：`CALL` 在 Node.js LSE 中因跨引擎调用极慢才拼装 3D 贪心 `/fill` 命令；BedrockOps 位于 BDS C++ 进程内，直调 `BlockSource::setBlock(pos, *cachedBlockPtr, 0, ...)` 比拼命令字符串更快、无连锁更新且无状态语法限制；虚空槽位已知原本全空气，清理时直接按模板非空气坐标/宏块清空气即可。
     - **含水层原生直写**：无需像 LSE 插件那样走 RemoteCall 桥接，直接通过 `MCAPI BlockSource::$getExtraBlock` / `$setExtraBlock` 完整采集与还原 SGPK Section 6 含水方块。
 - **开服环境与视距/模拟距离推荐（仅写入自述文件，插件不篡改世界生成器）**：在 [README.md](<../README.md>) 中推荐服主使用**虚空超平坦存档**、关闭生物自然生成（`doMobSpawning=false`）与**火焰蔓延（`doFireTick=false`）**，并保持 **`tick-distance = 4`（最低 CPU 开销）+ `view-distance = 12~16` + 双端官方 URDE（实体同步/渲染最高 512 格）**。
 
 #### 相对坐标模板文件规范
 
 ```text
-plugins/GameMOD-Tacz/data/
+mods/BedrockOps/data/
 ├── templates/
 │   ├── training_ground.sgpk          # StructGenPack v1.1 二进制结构包（含调色板/网格/含水层/方块实体）
 │   └── training_ground.json          # 模板元数据、相对偏移点位、largeMap 标记与管理员破坏上限
 └── slot_ledger.json                  # 动态槽位持久化账本（支撑崩服烂尾自动清理）
 ```
 
-服主在模板制作区用 `SetupSession` 框选建筑包围盒并标好等待区、红/蓝/中立出生点与目标点后执行 `/game save`，服务端扫描包围盒（含方块、含水层与方块实体 NBT）并在后台工作线程调用 `sgpk::writeSgpk(...)` 导出 `.sgpk`，同时将全部点位换算为**相对于结构最小角 `(0, 0, 0)` 的偏移量**。运行时在任意槽位原点 `(originX, originY, originZ)` 生成后，所有点位与边界盒自动叠加原点偏移生效，零手工复配。
+服主在模板制作区用 `SetupSession` 框选建筑包围盒并标好等待区、红/蓝/中立出生点与目标点后执行 `/bo save`，服务端扫描包围盒（含方块、含水层与方块实体 NBT）并在后台工作线程调用 `sgpk::writeSgpk(...)` 导出 `.sgpk`，同时将全部点位换算为**相对于结构最小角 `(0, 0, 0)` 的偏移量**。运行时在任意槽位原点 `(originX, originY, originZ)` 生成后，所有点位与边界盒自动叠加原点偏移生效，零手工复配。
 
 ---
 
@@ -2004,7 +1893,7 @@ plugins/GameMOD-Tacz/data/
    - 若管理员在模板中将某项设为 `false`（禁止），则房主设置面板中对应开关**置灰锁定为关闭**，服务端同步拒绝开启请求；
    - 若管理员在模板中设为 `true`（允许），则房主在等待区可自由选择开启或关闭（例如模板设置为“禁爆炸破坏 + 开碎玻璃”，房主既可保留碎玻璃玩法，也可一键关掉碎玻璃）。
 2. **服务端权威拦截与脏块追踪（`DirtyBlockTracker`）**：
-   - 保持 TaCZ 服务端 `destroyGlass = true`、`explosiveAmmoDestroysBlock = true`，由 GameMOD 在 `ExplodeComponent::explode`（爆炸破坏）与 `Level::$destroyBlock`（TaCZ 碎玻璃调用链）按目标位置所在房间实时裁决；全局大厅与非活跃区域恒为禁止破坏。
+   - 保持 TaCZ 服务端 `destroyGlass = true`、`explosiveAmmoDestroysBlock = true`，由 BedrockOps 在 `ExplodeComponent::explode`（爆炸破坏）与 `Level::$destroyBlock`（TaCZ 碎玻璃调用链）按目标位置所在房间实时裁决；全局大厅与非活跃区域恒为禁止破坏。
    - **脏块精准复原**：每当一个允许碎玻璃或允许爆炸破坏的房间内发生方块被破坏/改动时，`DirtyBlockTracker` 仅记录该格**首次变更前的原始 `Block const*`（及可选 `BlockActor` NBT）**。对局结束进入热复用时，只需在 1~2 tick 内把这批脏块还原即可让地图 100% 恢复如初，无需整图重拆重建（若单局爆炸损毁超过可配置阈值如 `3000` 格，则自动降级为整槽清理重建）。
 
 ---
@@ -2059,12 +1948,12 @@ flowchart LR
 
 ### 16.5 房主控制面板、6 位数字房间码与私密 AI 练枪房
 
-1. **6 位数字房间码（免密直通机制）**：
+1. **6 位数字房间码与密码校验**：
    - 每个动态房间创建时自动生成全服唯一 **6 位纯数字房间码**（如 `482917`，冲突检测，销毁即回收）。
    - **加入规则**：
      - **公开房（`Public`）**：可从房间大厅列表直接加入，也可通过 6 位房间码加入；
-     - **密码房（`Password`）**：从大厅列表加入需输入房主设置的密码；**通过房主分享的 6 位房间码（`/game code <6位码>` 或客户端输入框）可直接免密加入**；
-     - **私密 AI 练枪房（`PrivateSoloAi`）**：房主显式关闭「允许其他真人加入」时，拒绝其他真人通过列表或房间码加入，专供房主单人与 AI 练枪；若房主希望拉特定好友一起练枪，可切至 `Password` 模式并分享 6 位房间码。
+     - **密码房（`Password`）**：通过大厅列表、房间 ID 或 6 位房间码加入或观战，都须提供正确密码（如 `/bo join <6位码> <密码>`）；
+     - **私密 AI 练枪房（`PrivateSoloAi`）**：房主显式关闭「允许其他真人加入」时，拒绝其他真人通过列表或房间码加入，专供房主单人与 AI 练枪；若房主希望拉特定好友一起练枪，可切至 `Password` 模式并分享 6 位房间码及密码。
 2. **房主等待区可配参数**：
    - 房间名、访问模式与密码、玩法模式（在模板支持模式内选择）、人数上限（受模板上限约束）、友伤开关、目标分与局时、破坏选项（受管理员模板上限约束）；
    - **AI 假人配置**：开关 AI、AI 数量、AI 难度（`easy / normal / hard`），**支持非对称阵营配置**（如房主 `1v5` 练枪）；开局门槛放宽为「总参战单位（真人 + AI）≥ 2 且双方阵营均 ≥ 1」；
@@ -2077,17 +1966,17 @@ flowchart LR
 
 ---
 
-### 16.6 优雅停服清理（原生 `stop` 拦截 + `/gamestop`）与崩服烂尾自愈
+### 16.6 优雅停服清理（原生 `stop` 拦截 + `/bostop`）与崩服烂尾自愈
 
 为防止停服或异常崩溃后在世界里遗留大量动态地图建筑，设计双层兜底：
 
-1. **优雅停服流水线（拦截控制台/OP 原生 `stop` + 提供 `/gamestop [--force]`）**：
-   - Hook 已核实的 **`MCAPI StopCommand::$execute`**（同时注册 `/gamestop` 推荐指令）：
+1. **优雅停服流水线（拦截控制台/OP 原生 `stop` + 提供 `/bostop [--force]`）**：
+   - Hook 已核实的 **`MCAPI StopCommand::$execute`**（同时注册 `/bostop` 推荐指令）：
      1. **进入停服锁**：首次触发置 `mShuttingDown = true` 并暂缓立即退出 BDS；在 `PlayerConnectEvent` 拦截全部新登录请求（提示 `"服务器正在维护关闭，请稍后再试"`）；
      2. **清场与断连**：取消所有排队中的构建任务，调用 `simulateDisconnect()` 销毁全部内置假人，向所有在线玩家广播维护公告并优雅断开连接；
-     3. **高速全量清图**：将全部非 `Empty` 槽位（含 `Active`、`Building` 与 `IdleCached` 热复用缓存槽位）推入停服清理队列，由于此时已 0 在线玩家，主线程清理时间片自动拉升至 `shutdownTickBudgetMs = 35.0 ms/tick`（约 10 倍速），并在服务端控制台实时输出 `[GameMOD] 优雅停服清理中: 槽位 2/4 (68%)...`；
+     3. **高速全量清图**：将全部非 `Empty` 槽位（含 `Active`、`Building` 与 `IdleCached` 热复用缓存槽位）推入停服清理队列，由于此时已 0 在线玩家，主线程清理时间片自动拉升至 `shutdownTickBudgetMs = 35.0 ms/tick`（约 10 倍速），并在服务端控制台实时输出 `[BedrockOps] 优雅停服清理中: 槽位 2/4 (68%)...`；
      4. **安全落盘并退出**：全部槽位归零为 `Empty`、更新 `slot_ledger.json` 并执行 SQLite WAL checkpoint 后，调用 **`MCAPI StopCommand::mServer()->stop()`** 正式关闭 BDS；
-     5. **紧急逃生阀**：支持 `/gamestop --force`（或维护期再次确认强制停服）跳过清理立即关闭，交由下次开服自愈清理。
+     5. **紧急逃生阀**：支持 `/bostop --force`（或维护期再次确认强制停服）跳过清理立即关闭，交由下次开服自愈清理。
 2. **断电 / 强杀崩服烂尾自愈与重启全员回大厅**：
    - 每次槽位状态变化（分配 `Building` / 进入 `Active` / 缓存 `IdleCached` / 清空 `Empty`）原子写入 `data/slot_ledger.json`（记录槽位维度、包围盒与来源模板 ID）。
    - 服务器重启完成进入 `ServerStartedEvent` 后，自动扫描 `slot_ledger.json` 中所有非 `Empty` 记录，立即将其锁定并丢入后台低速清理队列（默认 `3.0 ms/tick`）静默拆回空气，彻底清理完成后才重新开放这些槽位给新玩家使用。
@@ -2127,9 +2016,9 @@ flowchart LR
 
 ## 17. 专属自定义功能物品体系、状态门禁、重启回大厅与中文 / i18n 支持
 
-### 17.1 专属自定义物品清单（`gamemod:*`，全面禁用原版替代物品）
+### 17.1 专属自定义物品清单（`bedrockops:*`，全面禁用原版替代物品）
 
-为彻底替代纯指令操作并避免与原版物品（指南针、木棍、木斧、染料等）冲突，GameMOD-Tacz 随配套资源/行为包（`format_version: "1.21.40"`，参照 `CALL` 已验证的 BDS 1.26.60 兼容规范）注册 **16 件 `gamemod:*` 专属功能物品**。全部物品统一声明：
+为彻底替代纯指令操作并避免与原版物品（指南针、木棍、木斧、染料等）冲突，BedrockOps 随配套资源/行为包（物品 `format_version: "1.21.80"`；部署在 `mods/BedrockOps/behavior_packs/bedrockops_bp/` 与 `mods/BedrockOps/resource_packs/bedrockops_rp/`）注册 **16 件 `bedrockops:*` 专属功能物品**。全部物品统一声明：
 - `"minecraft:max_stack_size": 1`
 - `"minecraft:can_destroy_in_creative": false`（**即使 OP 处于创造模式手持也绝不会破坏方块**）
 - `"minecraft:should_despawn": false`
@@ -2139,25 +2028,26 @@ flowchart LR
 
 | 场景 / 状态 | 适用身份 | 固定槽位 | 物品 ID | 中文名 | 右键 / 交互动作 |
 | --- | --- | --- | --- | --- | --- |
-| **大厅（`Lobby`）** | 全体玩家 | 槽 0 | `gamemod:lobby_hub` | 战局终端 | 打开玩家中心 / 房间大厅（选图开房 / 输 6 位码加入） |
-| **大厅（`Lobby`）** | 全体玩家 | 槽 1 | `gamemod:gunsmith_kit` | 枪匠工具箱 | 直接打开可视化枪匠改枪台 |
-| **大厅（`Lobby`）** | 全体玩家 | 槽 2 | `gamemod:armory_shop` | 军需补给卡 | 打开枪械商城与个人物资中心 |
-| **大厅（`Lobby`）** | **仅 OP** | 槽 8 | `gamemod:admin_panel` | 管理员终端 | 打开 OP 控制台（地图模板管理 / 大厅设置 / 军械库与商城管理） |
-| **等待区（`Waiting/Preparing/Countdown`）** | 全员（房主+成员） | 槽 0 | `gamemod:team_selector` | 阵营徽章 | 打开阵营选择（红队 / 蓝队 / 观战） |
-| **等待区（`Waiting/Preparing/Countdown`）** | 全员（房主+成员） | 槽 1 | `gamemod:loadout_selector` | 战术配装板 | 打开预设套装预览 / 自定义方案切换 / 枪匠台 |
-| **等待区（`Waiting/Preparing/Countdown`）** | 全员（房主+成员） | 槽 2 | `gamemod:ready_toggle` | 就绪开关 | 一键切换准备 / 取消准备 |
-| **等待区（`Waiting/Preparing/Countdown`）** | **仅房主** | 槽 4 | `gamemod:host_console` | **房主控制台** | 打开房主房间配置（密码 / 6 位房间码 / AI 数量与难度 / 破坏开关 / 踢人 / 立即开始） |
-| **等待区（`Waiting/Preparing/Countdown`）** | 全员（房主+成员） | 槽 8 | `gamemod:leave_room` | 撤离信标 | **触发二次确认弹窗（防误触）**，确认后安全退出当前房间返回大厅 |
-| **对局中（`InGame`）** | **普通成员** | **槽 8（末槽保留）** | `gamemod:leave_room` | 撤离信标 | 槽 0~7 留给 TaCZ 武器与战术装备；末槽保留撤离信标，**右键弹出二次确认防误触**，确认后中途退出并返回大厅 |
-| **对局中（`InGame`）** | **仅房主** | **槽 7 + 槽 8** | `gamemod:host_console`（槽 7）<br>`gamemod:leave_room`（槽 8） | **房主控制台（槽 7）**<br>**撤离信标（槽 8）** | 槽 0~6 留给 TaCZ 武器与战术装备；**槽 7 始终保留房主控制台**一键呼出房间配置，**槽 8 保留撤离信标**（点击二次确认防误触退出；房主退房时按顺位移交房主权限并同步更新新房主槽 7） |
-| **观战中（`RoomSpectating`）** | **观战玩家** | **槽 8（末槽保留）** | `gamemod:leave_room` | 撤离信标 | 保持 `Adventure` 模式完整显示物品栏（不切原版隐藏物品栏的旁观者模式）；飞行穿墙、无碰撞、对参战者隐身、观战者互见；右键槽 8 弹出二次确认退回大厅 |
-| **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 0 | `gamemod:wand_bounds` | 区域框选仪 | 左键角点 1 / 右键角点 2 框选模板结构包围盒或大厅 3D 保护盒 |
-| **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 1 | `gamemod:marker_gather` | 集结标定仪 | 右键设置等待集结区或全局大厅出生点（记录维度与朝向） |
-| **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 2 | `gamemod:marker_red` | 红队标定仪 | 右键追加红队出生点；潜行右键删除最近点位 |
-| **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 3 | `gamemod:marker_blue` | 蓝队标定仪 | 右键追加蓝队出生点；潜行右键删除最近点位 |
-| **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 4 | `gamemod:marker_objective` | 目标标定仪 | 设置 DOM 据点 A/B/C、SND 包点或 FFA 中立点（潜行右键切换） |
-| **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 7 | `gamemod:setup_undo` | 撤销操作器 | 撤销上一步选点动作 |
-| **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 8 | `gamemod:setup_save` | 模板保存仪 | 校验点位并导出 `.sgpk` 保存模板 / 大厅配置 |
+| **大厅（`Lobby`）** | 全体玩家 | 槽 5 | `bedrockops:lobby_hub` | 战局终端 | 打开玩家中心 / 房间大厅（选图开房 / 输 6 位码加入） |
+| **大厅（`Lobby`）** | 全体玩家 | 槽 6 | `bedrockops:gunsmith_kit` | 枪匠工具箱 | 直接打开可视化枪匠改枪台 |
+| **大厅（`Lobby`）** | 全体玩家 | 槽 7 | `bedrockops:armory_shop` | 军需补给卡 | 打开枪械商城与个人物资中心 |
+| **大厅（`Lobby`）** | **仅 OP** | 槽 8 | `bedrockops:admin_panel` | 管理员终端 | 打开 OP 控制台（地图模板管理 / 大厅设置 / 军械库与商城管理） |
+| **等待区（`Waiting/Preparing/Countdown`）** | 全员（房主+成员） | 槽 4 | `bedrockops:team_selector` | 阵营徽章 | 打开阵营选择（红队 / 蓝队） |
+| **等待区（`Waiting/Preparing/Countdown`）** | 全员（房主+成员） | 槽 5 | `bedrockops:loadout_selector` | 战术配装板 | 打开预设套装预览 / 自定义方案切换 / 枪匠台 |
+| **等待区（`Waiting/Preparing/Countdown`）** | 全员（房主+成员） | 槽 6 | `bedrockops:ready_toggle` | 就绪开关 | 一键切换准备 / 取消准备 |
+| **等待区（`Waiting/Preparing/Countdown`）** | **仅房主** | 槽 7 | `bedrockops:host_console` | **房主控制台** | 打开房主房间配置（密码 / 6 位房间码 / AI 数量与难度 / 破坏开关 / 踢人 / 立即开始） |
+| **等待区（`Waiting/Preparing/Countdown`）** | 全员（房主+成员） | 槽 8 | `bedrockops:leave_room` | 撤离信标 | **触发二次确认弹窗（防误触）**，确认后安全退出当前房间返回大厅 |
+| **对局中（`InGame`）** | **普通成员** | **槽 8（末槽保留）** | `bedrockops:leave_room` | 撤离信标 | 槽 0~7 留给 TaCZ 武器与战术装备；末槽保留撤离信标，**右键弹出二次确认防误触**，确认后中途退出并返回大厅 |
+| **对局中（`InGame`）** | **仅房主** | **槽 7 + 槽 8** | `bedrockops:host_console`（槽 7）<br>`bedrockops:leave_room`（槽 8） | **房主控制台（槽 7）**<br>**撤离信标（槽 8）** | 槽 0~6 留给 TaCZ 武器与战术装备；**槽 7 始终保留房主控制台**一键呼出房间配置，**槽 8 保留撤离信标**（点击二次确认防误触退出；房主退房时按顺位移交房主权限并同步更新新房主槽 7） |
+| **待复活（`RoomRespawnWait`）** | 参战真人 | 槽 5、7（仅房主）、8 | `bedrockops:loadout_selector`、`bedrockops:host_console`、`bedrockops:leave_room` | 战术配装板、房主控制台、撤离信标 | 不发槽 4 阵营徽章和槽 6 就绪开关。 |
+| **观战中（`RoomSpectating`）** | **观战玩家** | **槽 8（末槽保留）** | `bedrockops:leave_room` | 撤离信标 | 保持 `Adventure` 模式完整显示物品栏（不切原版隐藏物品栏的旁观者模式）；飞行穿墙、无碰撞、对参战者隐身、观战者互见；右键槽 8 弹出二次确认退回大厅 |
+| **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 0 | `bedrockops:wand_bounds` | 区域框选仪 | 左键角点 1 / 右键角点 2 框选模板结构包围盒或大厅 3D 保护盒 |
+| **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 1 | `bedrockops:marker_gather` | 集结标定仪 | 右键设置等待集结区或全局大厅出生点（记录维度与朝向） |
+| **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 2 | `bedrockops:marker_red` | 红队标定仪 | 右键追加红队出生点；潜行右键删除最近点位 |
+| **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 3 | `bedrockops:marker_blue` | 蓝队标定仪 | 右键追加蓝队出生点；潜行右键删除最近点位 |
+| **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 4 | `bedrockops:marker_objective` | 目标标定仪 | 设置 DOM 据点 A/B/C、SND 包点或 FFA 中立点（潜行右键切换） |
+| **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 7 | `bedrockops:setup_undo` | 撤销操作器 | 撤销上一步选点动作 |
+| **OP 模板 / 大厅编辑态（`Setup`）** | **仅 OP** | 槽 8 | `bedrockops:setup_save` | 模板保存仪 | 校验点位并导出 `.sgpk` 保存模板 / 大厅配置 |
 
 ---
 
@@ -2165,52 +2055,49 @@ flowchart LR
 
 已正式定稿 **套装 A · 战术军工像素风（`tactical_military_pixel`）**，16 件 `32×32` RGBA 贴图与清单定稿存放在 `resources/items/`（含 `manifest.json` 与 `preview_set_a_final.png`，候选套装 B 已清理删除）：
 - 硬朗深色像素描边 + 哑光军绿 / 钛灰 / 沙漠土 / 黄铜配色，与 Minecraft 原版及 TaCZ 写实枪械质感自然融合；
-- 所有 `gamemod:leave_room`（撤离信标）均在清单标记 `confirmOnUse: true`：无论在等待区还是激烈对局中点击，均**强制触发二次确认防误触**（配套客户端确认弹窗，确认后方执行离房并回全局大厅）。
+- `bedrockops:leave_room`（撤离信标）在清单标记 `confirmOnUse: true`：无论在等待区还是激烈对局中点击，均**强制触发二次确认防误触**（配套客户端确认弹窗，确认后方执行离房并回全局大厅）。
 
 ---
 
 ### 17.3 防丢弃、防破坏、防重复获得与严格状态门禁
 
 1. **四重物理防护（不可破坏 + 不可丢弃 + 不可转移）**：
-   - **禁破坏方块**：物品行为包声明 `"minecraft:can_destroy_in_creative": false`，同时服务端在 `PlayerDestroyBlockEvent` 与 `Level::$destroyBlock` 拦截一切手持 `gamemod:*` 物品的破坏行为；
+   - **禁破坏方块**：物品行为包声明 `"minecraft:can_destroy_in_creative": false`，同时服务端在 `PlayerDestroyBlockEvent` 与 `Level::$destroyBlock` 拦截一切手持 `bedrockops:*` 物品的破坏行为；
    - **禁丢弃与转移**：物品写入基岩版原生 `minecraft:item_lock: lock_in_slot`，并在服务端叠加 `Player::$drop`、`ItemStackRequestActionHandler::_handleRemove` 与容器交互拦截，以及死亡清空不掉落。
 2. **单一真相幂等发包（`PlayerStateReconciler::syncInventoryForState`，杜绝重复/错发/残留）**：
    - 定义玩家权威状态枚举：`Lobby` / `RoomWaiting` / `RoomInGame` / `RoomRespawnWait` / `RoomSpectating` / `AdminSetup`。
-   - **任何状态切换或身份变更**（登录、重启重连、进房、开局、复活、**房主退房权限移交**、OP 权限变更、进入/退出模板编辑）均走同一幂等函数：先彻底清空所有 `gamemod:*`（非 `InGame` 时清空整包），再按当前权威状态与身份精确写入固定槽位——**绝不可能出现重复获得两份工具、非房主残留房主控制台、或崩服重连留在半空/带着上局武器回到大厅的情况**。
+   - **任何状态切换或身份变更**（登录、重启重连、进房、开局、复活、**房主退房权限移交**、OP 权限变更、进入/退出模板编辑）均走同一幂等函数：先彻底清空所有 `bedrockops:*`（非 `InGame` 时清空整包），再按当前权威状态与身份精确写入固定槽位——**绝不可能出现重复获得两份工具、非房主残留房主控制台、或崩服重连留在半空/带着上局武器回到大厅的情况**。
    - **关服 / 崩溃重启恢复铁律**：玩家在服务器重启后首次进服（`PlayerJoinEvent`），强制执行 `resetToLobby()`：清空背包与状态 → 按大厅身份重发工具栏 → **立即传送至全局大厅 `globalLobby.spawn`**。
 3. **指令与物品交互的严格上下文门禁（`CommandContextGuard`）**：
-   - **大厅态指令/物品**（`/game create`、`/game go`、`/game code`、大厅终端）：玩家已在房间或编辑态时直接拒绝，提示先退出当前状态；
-   - **房内等待区指令/物品**（`/game ready`、选队、切装、等待区物品）：强校验 `room != nullptr && room.contains(player) && room.isWaitingPhase()`，不在房间直接拒绝；
-   - **房主专属指令/物品**（`gamemod:host_console`、改密码/AI/破坏开关、踢人、转让房主、立即开始）：强校验 `room != nullptr && room.hostUuid == player.uuid`；若检测到非房主持有或触发 `gamemod:host_console`，直接拒绝并立刻触发 `syncInventoryForState()` 清理异常物品；
-   - **OP 专属指令/物品**（`gamemod:admin_panel`、模板编辑工具、`/game template`、`/gamestop`）：强校验 OP 权限与编辑会话归属，杜绝越权调用。
+   - **大厅态指令/物品**（`/bo create`、`/bo join` / `/bo go`、大厅终端）：玩家已在房间或编辑态时直接拒绝，提示先退出当前状态；
+   - **房内等待区指令/物品**（`/bo ready`、选队、切装、等待区物品）：强校验 `room != nullptr && room.contains(player) && room.isWaitingPhase()`，不在房间直接拒绝；
+   - **房主专属指令/物品**（`bedrockops:host_console`、改密码/AI/破坏开关、踢人、转让房主、立即开始）：强校验 `room != nullptr && room.hostUuid == player.uuid`；若检测到非房主持有或触发 `bedrockops:host_console`，直接拒绝并立刻触发 `syncInventoryForState()` 清理异常物品；
+   - **OP 专属指令/物品**（`bedrockops:admin_panel`、模板编辑工具、`/bo template`、`/bostop`）：强校验 OP 权限与编辑会话归属，杜绝越权调用。
 
 ---
 
 ### 17.4 指令中文注释与全链路 `i18n` 多语言支持
 
 1. **指令中文注册注释**：
-   - 注册全部主指令时通过 `CommandRegistrar::getOrCreateCommand(name, tr("cmd.<name>.desc"), ...)` 写入中文（或当前 `config.language` 对应语种）描述，玩家在聊天栏输入 `/` 自动补全时直接显示中文注释（如 `/game — TaCZ 枪战竞技主指令`、`/gamestop — 优雅清理对局地图并关闭服务器`）；
-   - 提供 `/game help [模块]` 输出按角色分组的中文帮助手册（普通玩家 / 房主 / 管理员）。
+   - 注册全部主指令时通过 `CommandRegistrar::getOrCreateCommand(name, tr("cmd.<name>.desc"), ...)` 写入中文（或当前 `config.language` 对应语种）描述，玩家在聊天栏输入 `/` 自动补全时直接显示中文注释（如 `/bo — TaCZ 枪战竞技主指令`、`/bostop — 优雅清理对局地图并关闭服务器`）；
+   - 玩家和 OP 常用指令分别列于第 9 节。
 2. **双端 `i18n` 体系**：
    - **服务端（`ll::i18n::I18n`）**：内置 `lang/zh_CN.json`（默认简体中文）与 `lang/en_US.json`，覆盖所有指令注释、报错提示、进度播报、优雅停服日志与房间提示，支持根据玩家客户端语言或全局 `config.language` 动态翻译；
-   - **客户端 / 资源包（`texts/zh_CN.lang`、`texts/en_US.lang`）**：所有 `gamemod:*` 专属物品名称与 Lore、配套客户端界面文案均通过本地化键渲染，避免硬编码单语种字符串。
+   - **客户端 / 资源包（`texts/zh_CN.lang`、`texts/en_US.lang`）**：所有 `bedrockops:*` 专属物品名称与 Lore、配套客户端界面文案均通过本地化键渲染，避免硬编码单语种字符串。
 
 ---
 
 ### 17.5 房间观战系统（`SpectatorService`）
 
 #### 1) 房主控制权与准入规则
-- **创建与局内可切开关（`rules.allowSpectate`）**：
-  - 房主创建房间时可选「允许观战」（默认开）或「禁止观战」，并在等待区 / 局内槽 7 房主控制台随时切换；
-  - **开启观战**：**无论该房间是否设置密码**、无论房间是否满员或已开局，大厅内任意玩家均可直接进入观看对局；
-  - **禁止观战**：拒绝一切观战进入请求；若房主中途将观战由开改为关，服务端立即将房内当前所有观战者友好清退回全局大厅并提示「房主已关闭本房观战」。
+- **观战准入**：仅开放进行中的非私密房间。服务端用房间 ID 或房间码定位房间，并对密码房验证密码。观战使用独立席位，不受参战满员影响。
 - **大厅展示与双操作入口**：
   - 房间大厅卡片实时显示观战状态徽章（如 `§a可观战 (2)` 或 `§7禁止观战`）；
-  - 玩家选中房间后呈现明确双入口按钮：**「加入战斗」** 与 **「观看对局」**（禁止观战时「观看对局」置灰禁用；同步保留 `/game spectate <room|6位码>` 指令）。
+  - 玩家选中房间后呈现明确双入口按钮：**「加入战斗」** 与 **「观看对局」**（禁止观战时「观看对局」置灰禁用；也可用 `/bo spectate <房间ID或6位码> [密码]`）。
 
-#### 2) 观战形态实现（保留物品栏 + 飞行穿墙 + 无碰撞 + 绝不挡子弹）
+#### 2) 观战形态实现（保留物品栏 + 飞行穿墙 + 无碰撞 + 尽量避免挡子弹）
 - **保留物品栏（禁止切换原版 `GameType::Spectator`）**：
-  - 基岩版原版旁观者模式会强制隐藏快捷栏导致无法点击槽 8 撤离信标。因此观战者保持 **`GameType::Adventure`**，快捷栏完整可见，**槽 8 固定保留锁定不可丢弃、带二次确认防误触的 `gamemod:leave_room`（撤离信标）**。
+  - 基岩版原版旁观者模式会强制隐藏快捷栏导致无法点击槽 8 撤离信标。因此观战者保持 **`GameType::Adventure`**，快捷栏完整可见，**槽 8 固定保留锁定不可丢弃、带二次确认防误触的 `bedrockops:leave_room`（撤离信标）**。
 - **飞行 + 取消方块碰撞箱（穿墙畅通无阻）**：
   - 调用已核实的 **`LLAPI Player::setAbility(::AbilitiesIndex, bool)`** 下发能力位：
     - 开启：`MayFly = true`、`Flying = true`、`NoClip = true`（穿墙穿地无阻挡）、`Invulnerable = true`；

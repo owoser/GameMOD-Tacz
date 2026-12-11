@@ -1,14 +1,26 @@
+#include "arena/DirtyBlockTracker.h"
+#include "arena/SgpkTemplateCodec.h"
+#include "arena/SlotPool.h"
+#include "armory/ArmoryManager.h"
 #include "armory/LoadoutTypes.h"
 #include "armory/PackJson.h"
+#include "armory/TaczPackCatalog.h"
+#include "armory/WhitelistAuditor.h"
 #include "core/Base64.h"
 #include "core/Config.h"
+#include "core/I18n.h"
 #include "core/Types.h"
+#include "economy/EconomyService.h"
+#include "items/FunctionalItems.h"
 #include "mode/ObjectiveRules.h"
 #include "mode/SpawnSelector.h"
+#include "net/ProtocolSchemas.h"
 #include "room/RoomTypes.h"
 #include "storage/JsonStorage.h"
 #include "storage/SqliteDb.h"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -18,15 +30,22 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <set>
 #include <sqlite3.h>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
+#include <unordered_set>
 #include <vector>
+
+// DirtyBlockTracker treats states as opaque identities; no Bedrock Block is linked in L0.
+class Block {};
 
 namespace {
 
@@ -119,19 +138,24 @@ void failAt(char const* file, int line, std::string const& msg) {
         }                                                                                \
     } while (false)
 
+#define CHECK_MSG(cond, msg)                                                              \
+    do {                                                                                 \
+        if (!(cond)) {                                                                   \
+            failAt(__FILE__, __LINE__, std::string("CHECK failed: ") + #cond + ": " + (msg)); \
+        }                                                                                \
+    } while (false)
+
+std::filesystem::path gScratchDir;
+
 class TempDirGuard {
 public:
     explicit TempDirGuard(std::string_view tag) {
         static uint64_t sCounter = 0;
-        ++sCounter;
-        auto const nowNs = std::chrono::steady_clock::now().time_since_epoch().count();
-        std::string const dirName = "gamemod_tacz_ut_" + std::string(tag) + "_"
-                                  + std::to_string(nowNs) + "_" + std::to_string(sCounter);
-        mPath = std::filesystem::temp_directory_path() / JsonStorage::utf8ToPath(dirName);
+        std::string const dirName = std::string(tag) + "_" + std::to_string(++sCounter);
+        mPath = gScratchDir / JsonStorage::utf8ToPath(dirName);
         std::error_code ec;
-        std::filesystem::create_directories(mPath, ec);
-        if (ec) {
-            throw TestFailure("Failed to create temp dir: " + ec.message());
+        if (!std::filesystem::create_directory(mPath, ec)) {
+            throw TestFailure("Failed to create fresh temp dir: " + ec.message());
         }
     }
 
@@ -187,7 +211,7 @@ void testBase64EmptyAndAscii() {
     }
 
     // UTF-8 Chinese text roundtrip
-    std::string const utf8Text = "攻坚训练场 / 靶场 - GameMOD-Tacz 100%";
+    std::string const utf8Text = "攻坚训练场 / 靶场 - BedrockOps 100%";
     std::string const encUtf8  = base64Encode(utf8Text);
     CHECK(!encUtf8.empty());
     auto const decUtf8 = base64Decode(encUtf8);
@@ -407,6 +431,170 @@ void testTypesJsonRoundtrip() {
 // ============================================================================
 // 3. RoomTypes Validation Tests
 // ============================================================================
+
+void testRoomProtocolHostConfigAndAction() {
+    using net::HostConfigDto;
+    using net::RoomActionType;
+    CHECK_EQ(static_cast<std::uint8_t>(RoomActionType::AdminCommand), std::uint8_t{14});
+    CHECK_EQ(static_cast<std::uint8_t>(RoomActionType::RespawnNow), std::uint8_t{15});
+    CHECK(net::isValidRoomAction(static_cast<std::uint8_t>(RoomActionType::RespawnNow)));
+    CHECK(!net::isValidRoomAction(16));
+    CHECK(!net::isValidRoomAction(255));
+
+    nlohmann::json const legacy{{"roomId", "r1"}, {"mode", "dom"}};
+    auto cfg = legacy.get<HostConfigDto>();
+    CHECK_EQ(cfg.roomState, "waiting");
+    CHECK_EQ(cfg.mode, "dom");
+    for (auto const state : {RoomState::Waiting, RoomState::Preparing, RoomState::Countdown, RoomState::InGame, RoomState::Ending}) {
+        cfg.roomState = toString(state);
+        nlohmann::json const snapshot = cfg;
+        CHECK_EQ(snapshot.at("roomState").get<std::string>(), std::string(toString(state)));
+        CHECK_EQ(snapshot.get<HostConfigDto>().roomState, cfg.roomState);
+    }
+}
+
+void testManualRespawnEligibilityAndCooldown() {
+    RoomPlayer player;
+    CHECK(!canUseManualRespawn(RoomState::InGame, GameModeType::TeamDeathmatch, &player));
+    player.respawnAtTick = 160;
+    for (auto const mode : {GameModeType::TeamDeathmatch, GameModeType::Domination, GameModeType::FreeForAll}) {
+        CHECK(canUseManualRespawn(RoomState::InGame, mode, &player));
+    }
+    CHECK(!canUseManualRespawn(RoomState::InGame, GameModeType::SearchAndDestroy, &player));
+    CHECK(!canUseManualRespawn(RoomState::InGame, GameModeType::TeamDeathmatch, nullptr));
+    CHECK(!canUseManualRespawn(RoomState::Countdown, GameModeType::TeamDeathmatch, &player));
+    CHECK(!canUseManualRespawn(RoomState::Ending, GameModeType::TeamDeathmatch, &player));
+    player.alive = true;
+    CHECK(!canUseManualRespawn(RoomState::InGame, GameModeType::TeamDeathmatch, &player));
+    player.alive = false;
+    player.isBot = true;
+    CHECK(!canUseManualRespawn(RoomState::InGame, GameModeType::TeamDeathmatch, &player));
+
+    CHECK_EQ(MatchRules{}.respawnDelaySec, 3);
+    CHECK_EQ(respawnCooldownSeconds(player.respawnAtTick, 100), 3);
+    CHECK_EQ(respawnCooldownSeconds(player.respawnAtTick, 119), 3);
+    CHECK_EQ(respawnCooldownSeconds(player.respawnAtTick, 120), 2);
+    CHECK_EQ(respawnCooldownSeconds(player.respawnAtTick, 140), 1);
+    CHECK_EQ(respawnCooldownSeconds(player.respawnAtTick, 159), 1);
+    CHECK_EQ(respawnCooldownSeconds(player.respawnAtTick, 160), 0);
+    CHECK_EQ(respawnCooldownSeconds(player.respawnAtTick, 161), 0);
+}
+
+void testOemTemplateGunIdentity() {
+    using WhitelistAuditor::matchesTemplateGunIdentity;
+    CHECK(matchesTemplateGunIdentity("tacz:m4a1", "tacz:m4a1", "tacz:m4a1"));
+    CHECK(!matchesTemplateGunIdentity("tacz:m4a1", "tacz:ak47", "tacz:ak47"));
+    CHECK(!matchesTemplateGunIdentity("tacz:m4a1", "tacz:m4a1", "tacz:ak47"));
+    CHECK(!matchesTemplateGunIdentity("tacz:m4a1", "tacz:ak47", "tacz:m4a1"));
+    CHECK(!matchesTemplateGunIdentity({}, {}, {}));
+}
+
+void testTaCZPackGunType() {
+    TaczPackCatalog::Gun gun;
+    CHECK(gun.gunType.empty());
+    CHECK(!gun.isPistol);
+    gun.setIndexedType(" \tRIFLE\r\n");
+    CHECK_EQ(gun.gunType, "rifle");
+    CHECK(!gun.isPistol);
+    gun.setIndexedType(" PiStOl ");
+    CHECK_EQ(gun.gunType, "pistol");
+    CHECK(gun.isPistol);
+    gun.setIndexedType("RPG");
+    CHECK_EQ(gun.gunType, "rpg");
+    CHECK(!gun.isPistol);
+    gun.setIndexedType(" \t\r\n\v\f");
+    CHECK(gun.gunType.empty());
+}
+
+void testFactoryOemDisplayNameDeduplicatesPrefix() {
+    using TaczPackCatalog::factoryOemDisplayName;
+    auto const zh = [](std::string const& name) { return "原厂" + name; };
+    auto const en = [](std::string const& name) { return "Factory " + name; };
+    CHECK_EQ(factoryOemDisplayName("战术枪托", zh), "原厂战术枪托");
+    CHECK_EQ(factoryOemDisplayName("原厂战术枪托", zh), "原厂战术枪托");
+    CHECK_EQ(factoryOemDisplayName("战术枪托（原厂）", zh), "战术枪托（原厂）");
+    CHECK_EQ(factoryOemDisplayName("Tactical Stock", en), "Factory Tactical Stock");
+    CHECK_EQ(factoryOemDisplayName("fAcToRy Tactical Stock", en), "fAcToRy Tactical Stock");
+}
+
+void testArmoryAccessRequiresListingOrOwnership() {
+    using namespace armory_access;
+    using economy::ShopCategory;
+    ArmoryItem scope;
+    scope.id = "optics_acog";
+    scope.category = ArmoryCategory::Attachment;
+    scope.attachmentSlot = AttachmentSlot::Scope;
+    scope.taczEntityId = "tacz:scope_acog_ta31";
+    economy::ShopCatalog shop;
+    std::unordered_set<std::string> owned;
+    auto const resolveEntityId = [](std::string_view id) -> std::string_view {
+        return id == "scope_acog" ? "tacz:scope_acog_ta31" : std::string_view{};
+    };
+    auto const noLegacyUnlock = [](std::string_view) { return false; };
+    auto const access = [&] { return unlocked(scope, shop, owned, resolveEntityId, noLegacyUnlock); };
+    auto const listed = [&] { return resolveProduct(shop, scope, resolveEntityId) != nullptr; };
+    CHECK(!access());
+    CHECK(!listed());
+
+    auto& product = shop.items.emplace_back();
+    product.skuId = "shop_scope_acog";
+    product.category = ShopCategory::Attachment;
+    product.itemId = "scope_acog";
+    product.price = 25;
+    product.enabled = false;
+    CHECK(!access()); // Unowned, delisted.
+    CHECK(!listed());
+    owned.insert("scope_acog");
+    CHECK(access()); // Historical itemId is neither this armory ID nor this canonical TaCZ ID.
+    CHECK(!listed());
+    shop.items.front().category = ShopCategory::Tactical;
+    CHECK(!access());
+    shop.items.front().category = ShopCategory::Attachment;
+    shop.items.front().permanent = false;
+    CHECK(!access());
+    shop.items.front().permanent = true;
+    owned.clear();
+
+    product.enabled = true;
+    CHECK(listed());
+    CHECK(!access()); // On sale, visible but unowned and locked.
+    product.price = 0;
+    CHECK(access());
+    product.enabled = false;
+    CHECK(!access()); // Being able to use a free listing did not make it a permanent purchase.
+    product.enabled = true;
+    product.prerequisiteItemId = "starter";
+    CHECK(listed());
+    CHECK(!access());
+    owned.insert("starter");
+    CHECK(!access()); // The prerequisite alone is not a purchase of this item.
+    shop.items.clear();
+    owned.insert(scope.id);
+    CHECK(access());
+    owned.erase(scope.id);
+    owned.insert(scope.taczEntityId);
+    CHECK(access());
+    scope.enabled = false;
+    CHECK(!access());
+
+    ArmoryItem gun;
+    gun.id = "legacy-rifle";
+    gun.taczEntityId = "tacz:rifle";
+    auto const legacyUnlock = [](std::string_view id) { return id == "legacy-rifle"; };
+    CHECK(!unlocked(gun, shop, owned, resolveEntityId, legacyUnlock)); // No implicit zero-kill entitlement.
+    gun.requiredKills = 15;
+    CHECK(!unlocked(gun, shop, owned, resolveEntityId, noLegacyUnlock));
+    CHECK(unlocked(gun, shop, owned, resolveEntityId, legacyUnlock));
+}
+
+void testEmptyTeamForfeitJsonDefaultAndOverride() {
+    using nlohmann::json;
+    CHECK_EQ(MatchRules{}.emptyTeamForfeitSec, 0);
+    CHECK_EQ(json::object().get<MatchRules>().emptyTeamForfeitSec, 0);
+    auto const configured = json{{"emptyTeamForfeitSec", 15}}.get<MatchRules>();
+    CHECK_EQ(configured.emptyTeamForfeitSec, 15);
+    CHECK_EQ(json(configured).get<MatchRules>().emptyTeamForfeitSec, 15);
+}
 
 void testRoomParamsValidation() {
     std::string err;
@@ -1639,9 +1827,962 @@ void testTaCZPackJsonIdenticalDuplicate() {
     CHECK(!PackJsonReader::parse(std::string(129, '[') + "null" + std::string(129, ']')));
 }
 
+// ============================================================================
+// 8. Arena template codec, slot pool, and dirty block tracking (P2)
+// ============================================================================
+
+sgpk::StructureInput makeSgpkFixture(int x, int y, int z) {
+    sgpk::StructureInput input{};
+    input.name = "arena-fixture";
+    // Nonzero and unaligned on every axis; plan coordinates must still be template-relative.
+    input.min[0] = -23;
+    input.min[1] = 71;
+    input.min[2] = 101;
+    input.size[0] = x;
+    input.size[1] = y;
+    input.size[2] = z;
+    input.palette = {{"minecraft:air", {}}, {"minecraft:stone", {}}, {"minecraft:chest", {}},
+                     {"minecraft:water", {{"liquid_depth", "0", 3}}}, {"air", {}},
+                     {"minecraft:blue_shulker_box", {}}, {"custom:chest", {}}};
+    input.grid.assign(static_cast<std::size_t>(input.volume()), -1);
+    return input;
+}
+
+void testSgpkZyxNonCubicAndMacroTilePlan() {
+    TempDirGuard temp("sgpk-plan");
+    auto const path = temp.path() / "arena.sgpk";
+    auto input = makeSgpkFixture(5, 7, 9);
+    CHECK_EQ(zyxIndex(0, 0, 1, 7, 9), std::size_t{1});
+    CHECK_EQ(zyxIndex(0, 1, 0, 7, 9), std::size_t{9});
+    CHECK_EQ(zyxIndex(1, 0, 0, 7, 9), std::size_t{63});
+    CHECK_EQ(zyxIndex(2, 3, 4, 7, 9), std::size_t{157});
+    CHECK_EQ(zyxIndex(4, 6, 8, 7, 9), std::size_t{314});
+    // Seed literal indices, independent of the helper under test.
+    input.grid[157] = 2;
+    input.grid[314] = 1;
+    input.grid[4] = 0;
+    input.grid[5] = 4;
+    input.liquids = {{52, 3}}; // (0,5,7)
+    std::vector<std::uint8_t> const nbt{0x0A, 0x00, 0x01, 0xFF, 0x00};
+    input.blockEntities = {{157, nbt}};
+    std::string err;
+    CHECK_MSG(saveTemplateSgpk(path, input, &err), err);
+    auto const small = loadAndCompileBuildPlan(path, &err);
+    CHECK_MSG(small != nullptr, err);
+    CHECK_EQ(small->sizeX, 5);
+    CHECK_EQ(small->sizeY, 7);
+    CHECK_EQ(small->sizeZ, 9);
+    CHECK_EQ(small->totalNonAirBlocks, std::size_t{2});
+    CHECK_EQ(small->macroTiles.size(), std::size_t{1});
+    auto const& tile = small->macroTiles.front();
+    CHECK_EQ(tile.blocks.size(), std::size_t{2});
+    CHECK_EQ(small->palette.at(tile.blocks[0].paletteId).name, "minecraft:chest");
+    CHECK_EQ(tile.blocks[1].dx, 4);
+    CHECK_EQ(tile.blocks[1].dy, 6);
+    CHECK_EQ(tile.blocks[1].dz, 8);
+    CHECK((small->containerRelPositions == std::vector<TemplateBlockPos>{{2, 3, 4}}));
+    CHECK_EQ(tile.liquids.size(), std::size_t{1});
+    CHECK_EQ(tile.liquids[0].dx, 0);
+    CHECK_EQ(tile.liquids[0].dy, 5);
+    CHECK_EQ(tile.liquids[0].dz, 7);
+    CHECK_EQ(small->palette.at(tile.liquids[0].paletteId).name, "minecraft:water");
+    CHECK_EQ(small->palette.at(tile.liquids[0].paletteId).states.at(0).value, "0");
+    CHECK_EQ(tile.blockEntities.size(), std::size_t{1});
+    CHECK_EQ(tile.blockEntities[0].dx, 2);
+    CHECK_EQ(tile.blockEntities[0].dy, 3);
+    CHECK_EQ(tile.blockEntities[0].dz, 4);
+    CHECK_EQ(tile.blockEntities[0].nbt, nbt);
+
+    input = makeSgpkFixture(65, 66, 67);
+    auto const cell = [](int x, int y, int z) { return zyxIndex(x, y, z, 66, 67); };
+    input.grid[cell(63, 63, 63)] = 2;  // (tx,tz,ty)=(0,0,0)
+    input.grid[cell(63, 64, 63)] = 6;  // (0,0,1), custom:chest is not vanilla
+    input.grid[cell(63, 63, 64)] = 5;  // (0,1,0)
+    input.grid[cell(64, 64, 64)] = 4;  // (1,1,1), explicit air alone must not emit a tile
+    input.liquids = {{static_cast<std::uint32_t>(cell(64, 0, 0)), 3}}; // (1,0,0), liquid only
+    input.blockEntities = {{cell(0, 65, 66), nbt}}; // (0,1,1), NBT only
+    CHECK_MSG(saveTemplateSgpk(path, input, &err), err);
+    auto const large = loadAndCompileBuildPlan(path, &err);
+    CHECK_MSG(large != nullptr, err);
+    CHECK_EQ(large->totalNonAirBlocks, std::size_t{3});
+    std::array const expectedTiles{MacroTileCoord{0, 0, 0}, MacroTileCoord{0, 0, 1}, MacroTileCoord{0, 1, 0},
+                                   MacroTileCoord{0, 1, 1}, MacroTileCoord{1, 0, 0}};
+    CHECK_EQ(large->macroTiles.size(), expectedTiles.size());
+    for (std::size_t i = 0; i < expectedTiles.size(); ++i) {
+        CHECK_EQ(large->macroTiles[i].coord, expectedTiles[i]);
+    }
+    CHECK((large->containerRelPositions == std::vector<TemplateBlockPos>{{63, 63, 63}, {63, 63, 64}}));
+    CHECK_EQ(large->macroTiles[1].blocks.at(0).dy, 64);
+    CHECK_EQ(large->macroTiles[2].blocks.at(0).dz, 64);
+    CHECK(large->macroTiles[3].blocks.empty());
+    CHECK_EQ(large->macroTiles[3].blockEntities.size(), std::size_t{1});
+    CHECK_EQ(large->macroTiles[3].blockEntities[0].dy, 65);
+    CHECK_EQ(large->macroTiles[3].blockEntities[0].dz, 66);
+    CHECK_EQ(large->macroTiles[3].blockEntities[0].nbt, nbt);
+    CHECK(large->macroTiles[4].blocks.empty());
+    CHECK_EQ(large->macroTiles[4].liquids.size(), std::size_t{1});
+    CHECK_EQ(large->macroTiles[4].liquids[0].dx, 64);
+}
+
+void testSgpkCorruptionAndMultipleStructuresRejected() {
+    TempDirGuard temp("sgpk-reject");
+    auto const path = temp.path() / "arena.sgpk";
+    auto input = makeSgpkFixture(5, 7, 9);
+    input.grid[157] = 1;
+    std::string err;
+    CHECK_MSG(saveTemplateSgpk(path, input, &err), err);
+    std::filesystem::resize_file(path, std::filesystem::file_size(path) - 1);
+    CHECK(!loadAndCompileBuildPlan(path, &err));
+    CHECK(!err.empty());
+
+    CHECK_MSG(saveTemplateSgpk(path, input, &err), err);
+    {
+        std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
+        CHECK(file.put('X').flush().good());
+    }
+    CHECK(!loadAndCompileBuildPlan(path, &err));
+    CHECK(!err.empty());
+
+    auto second = input;
+    second.name = "another-arena";
+    std::array const structures{input, second};
+    auto const writeError = sgpk::writeSgpk(path, structures);
+    CHECK_MSG(writeError.ok(), writeError.message);
+    CHECK(!loadAndCompileBuildPlan(path, &err));
+    CHECK(err.contains("exactly one structure"));
+}
+
+void testSgpkPlanCacheEvictionAndInvalidation() {
+    TempDirGuard temp("sgpk-cache");
+    auto const onePath = temp.path() / "one.sgpk";
+    auto const twoPath = temp.path() / "two.sgpk";
+    auto input = makeSgpkFixture(5, 7, 9);
+    input.grid[157] = 1;
+    std::string err;
+    CHECK_MSG(saveTemplateSgpk(onePath, input, &err), err);
+    CHECK_MSG(saveTemplateSgpk(twoPath, input, &err), err);
+
+    TemplatePlanCache cache{1};
+    auto const one = cache.getOrLoad("one", onePath, &err);
+    CHECK_MSG(one != nullptr, err);
+    CHECK_EQ(cache.getOrLoad("one", onePath), one);
+    CHECK(cache.getOrLoad("two", twoPath));
+    CHECK_EQ(cache.size(), std::size_t{1});
+    auto const reloaded = cache.getOrLoad("one", onePath, &err);
+    CHECK_MSG(reloaded != nullptr, err);
+    CHECK_NE(reloaded, one);
+    std::filesystem::resize_file(onePath, sgpk::kHeaderSize - 1);
+    CHECK(!cache.getOrLoad("one", onePath, &err));
+    CHECK(!err.empty());
+    CHECK_EQ(cache.size(), std::size_t{0});
+    CHECK_EQ(one->totalNonAirBlocks, std::size_t{1});
+}
+
+void testSlotPoolClearanceLobbyExclusionTtlAndLedger() {
+    TempDirGuard temp("slot-layout");
+    auto const path = temp.path() / "ledger.json";
+    ArenaPoolConfig config{};
+    config.maxSlots = 4;
+    config.slotSpacing = 1; // floors cannot be bypassed by a smaller configuration
+    config.lobbyMinDistance = 1;
+    config.originOffsetX = 3100;
+    config.originOffsetZ = 0;
+    ArenaBounds lobby{};
+    lobby.enabled = true;
+    lobby.minX = -100;
+    lobby.maxX = 100;
+    lobby.minZ = -100;
+    lobby.maxZ = 100;
+    auto tooNear = config;
+    tooNear.originOffsetX = 3099; // 2999 from the protected edge, though >3000 from spawn
+    SlotPool rejected{tooNear, temp.path() / "rejected.json", {}, lobby};
+    std::string err;
+    CHECK(!rejected.initialize(&err));
+    CHECK(!err.empty());
+    CHECK(!std::filesystem::exists(temp.path() / "rejected.json"));
+
+    SlotPool pool{config, path, {}, lobby};
+    auto const initial = pool.initialize(&err);
+    CHECK_MSG(initial && initial->empty(), err);
+    CHECK_EQ(pool.config().slotSpacing, 600);
+    CHECK_EQ(pool.config().lobbyMinDistance, 3000);
+    CHECK_EQ(pool.config().cachedReuseTtl, std::chrono::seconds{240});
+    auto const layout = pool.snapshot();
+    CHECK_EQ(layout.size(), std::size_t{4});
+    for (std::size_t i = 0; i < layout.size(); ++i) {
+        auto const& slot = layout[i];
+        auto const span = config.maxTemplateSpan;
+        CHECK(slot.originX - lobby.maxX >= 3000.0f); // entire grid lies east of the lobby
+        for (std::size_t j = 0; j < i; ++j) {
+            int const xGap = std::max(0, std::abs(slot.originX - layout[j].originX) - span);
+            int const zGap = std::max(0, std::abs(slot.originZ - layout[j].originZ) - span);
+            CHECK(std::hypot(xGap, zGap) >= 600.0);
+        }
+    }
+    CHECK_EQ(layout[1].originX - layout[0].originX - config.maxTemplateSpan, 600);
+
+    auto a = pool.allocate("map-a", "room-a", 512, 8, 512, 100, &err);
+    CHECK_MSG(a.has_value(), err);
+    CHECK_EQ(a->slot.state, SlotState::Building);
+    CHECK(!a->reused);
+    CHECK(pool.activate(a->slot.slotId, "room-a"));
+    CHECK(pool.finishRoom(a->slot.slotId, "room-a", 200, true));
+    CHECK(!RoomCodeAllocator::server().findRoom(a->roomCode));
+    auto const cached = SlotLedger{path}.loadNonEmpty(&err);
+    CHECK_MSG(cached && cached->size() == 1, err);
+    CHECK_EQ(cached->front().state, SlotState::IdleCached);
+    CHECK_EQ(cached->front().idleSinceMs, std::int64_t{200});
+    CHECK(pool.expiredCached(240'199).empty());
+    auto b = pool.allocate("map-b", "room-b", 512, 8, 512, 240'199, &err);
+    CHECK_MSG(b.has_value(), err);
+    CHECK(!b->reused);
+    CHECK_NE(b->slot.slotId, a->slot.slotId);
+    auto reused = pool.allocate("map-a", "room-a", 512, 8, 512, 240'199, &err);
+    CHECK_MSG(reused.has_value(), err);
+    CHECK(reused->reused);
+    CHECK_EQ(reused->slot.slotId, a->slot.slotId);
+    CHECK_EQ(reused->slot.state, SlotState::Active);
+    auto const& codes = RoomCodeAllocator::server();
+    CHECK(reused->roomCode >= 100000 && reused->roomCode <= 999999);
+    CHECK(b->roomCode >= 100000 && b->roomCode <= 999999);
+    CHECK_NE(reused->roomCode, b->roomCode);
+    CHECK_EQ(codes.findRoom(reused->roomCode), std::optional<std::string>{"room-a"});
+    CHECK_EQ(codes.codeFor("room-b"), std::optional<int>{b->roomCode});
+    CHECK(!pool.allocate("map-a", "room-a", 512, 8, 512, 240'199));
+    CHECK(pool.finishRoom(reused->slot.slotId, "room-a", 240'200, true));
+    CHECK(!codes.findRoom(reused->roomCode));
+    CHECK(!codes.codeFor("room-a"));
+    CHECK(pool.expiredCached(480'199).empty());
+    auto const expired = pool.expiredCached(480'200);
+    CHECK_EQ(expired.size(), std::size_t{1});
+    CHECK_EQ(expired.front().slotId, a->slot.slotId);
+    CHECK_EQ(expired.front().idleSinceMs, std::int64_t{240'200});
+    auto cold = pool.allocate("map-a", "room-after-expiry", 512, 8, 512, 480'200, &err);
+    CHECK_MSG(cold.has_value(), err);
+    CHECK(!cold->reused);
+    CHECK_EQ(cold->slot.state, SlotState::Building);
+    CHECK_NE(cold->slot.slotId, a->slot.slotId);
+    CHECK(pool.beginCleaning(a->slot.slotId));
+    CHECK(pool.completeCleaning(a->slot.slotId));
+    auto const cleaned = pool.snapshot();
+    CHECK_EQ(cleaned.at(static_cast<std::size_t>(a->slot.slotId)).state, SlotState::Empty);
+}
+
+void testSlotPoolRetiresOnlyMatchingIdleCaches() {
+    TempDirGuard temp("slot-retire-template");
+    auto const path = temp.path() / "ledger.json";
+    ArenaPoolConfig config{};
+    config.maxSlots = 5;
+    SlotPool pool{config, path};
+    std::string err;
+    CHECK_MSG(pool.initialize(&err).has_value(), err);
+    auto const empty = pool.snapshot();
+    auto const allocate = [&](std::string_view templateId, std::string_view roomId) {
+        auto const allocation = pool.allocate(templateId, roomId, 8, 8, 8, 100, &err, false);
+        CHECK_MSG(allocation.has_value(), err);
+        return allocation->slot.slotId;
+    };
+    auto const cache = [&](std::string_view templateId, std::string_view roomId) {
+        auto const id = allocate(templateId, roomId);
+        CHECK_MSG(pool.activate(id, roomId, &err), err);
+        CHECK_MSG(pool.finishRoom(id, roomId, 200, true, &err), err);
+        return id;
+    };
+    auto const retiredA = cache("target", "old-target-a");
+    auto const retiredB = cache("target", "old-target-b");
+    auto const other = cache("other", "old-other");
+    auto const active = allocate("target", "live-target");
+    CHECK_MSG(pool.activate(active, "live-target", &err), err);
+    auto const building = allocate("target", "building-target");
+    ArenaSlot const edit{.slotId = SlotPool::kEditSlotId, .originX = 1000, .originY = 64,
+        .state = SlotState::Building, .templateId = "target", .roomId = "edit-target", .sizeX = 8, .sizeY = 8, .sizeZ = 8};
+    CHECK_MSG(pool.reserveEdit(edit, &err), err);
+
+    auto const before = pool.snapshot();
+    auto const find = [](std::vector<ArenaSlot> const& slots, int id) -> ArenaSlot const& {
+        auto const it = std::ranges::find(slots, id, &ArenaSlot::slotId);
+        CHECK(it != slots.end());
+        return *it;
+    };
+    // Force the atomic ledger write to fail without touching the existing ledger payload.
+    auto const obstructedWrite = temp.path() / "ledger.json.tmp";
+    CHECK(std::filesystem::create_directory(obstructedWrite));
+    CHECK(!pool.beginCleaningCachedForTemplate("target", &err));
+    CHECK(!err.empty());
+    CHECK_EQ(pool.snapshot(), before);
+    auto const persistedBefore = SlotLedger{path}.loadNonEmpty(&err);
+    CHECK_MSG(persistedBefore.has_value(), err);
+    CHECK_EQ(*persistedBefore, before);
+    CHECK(std::filesystem::remove(obstructedWrite));
+
+    auto const retired = pool.beginCleaningCachedForTemplate("TARGET", &err);
+    CHECK_MSG(retired && retired->size() == 2, err);
+    auto const after = pool.snapshot();
+    auto const persisted = SlotLedger{path}.loadNonEmpty(&err);
+    CHECK_MSG(persisted.has_value(), err);
+    CHECK_EQ(*persisted, after);
+    for (int id : {retiredA, retiredB}) {
+        CHECK_EQ(find(*retired, id).state, SlotState::Cleaning);
+        CHECK_EQ(find(*retired, id).idleSinceMs, std::int64_t{0});
+        CHECK_EQ(find(after, id), find(*retired, id));
+        CHECK_MSG(pool.completeCleaning(id, &err), err);
+    }
+    CHECK_EQ(find(after, other).state, SlotState::IdleCached);
+    CHECK_EQ(find(after, active).state, SlotState::Active);
+    CHECK_EQ(find(after, building).state, SlotState::Building);
+    CHECK_EQ(find(after, SlotPool::kEditSlotId), edit);
+    for (int id : {other, active, building}) CHECK_EQ(find(after, id), find(before, id));
+    auto const cleaned = pool.snapshot();
+    for (int id : {retiredA, retiredB}) CHECK_EQ(find(cleaned, id), find(empty, id));
+    auto const noCaches = pool.beginCleaningCachedForTemplate("target", &err);
+    CHECK_MSG(noCaches && noCaches->empty(), err);
+}
+
+void testSlotLedgerRestartLocksAllRecoverySlots() {
+    TempDirGuard temp("slot-restart");
+    auto const path = temp.path() / "ledger.json";
+    ArenaPoolConfig cfg{};
+    cfg.maxSlots = 3;
+    ArenaSlot active;
+    ArenaSlot cached;
+    std::string err;
+    {
+        SlotPool first{cfg, path};
+        CHECK_MSG(first.initialize(&err).has_value(), err);
+        auto const a = first.allocate("map", "restart-active", 45, 11, 50, 100);
+        auto const b = first.allocate("map", "restart-cached", 45, 11, 50, 100);
+        CHECK(a && b);
+        CHECK(first.activate(a->slot.slotId, "restart-active"));
+        CHECK(first.activate(b->slot.slotId, "restart-cached"));
+        CHECK(first.finishRoom(b->slot.slotId, "restart-cached", 200, true));
+        auto const slots = first.snapshot();
+        active = slots[0];
+        cached = slots[1];
+        CHECK_EQ(active.state, SlotState::Active);
+        CHECK_EQ(cached.state, SlotState::IdleCached);
+        auto const persisted = SlotLedger{path}.loadNonEmpty(&err);
+        CHECK_MSG(persisted.has_value(), err);
+        CHECK((*persisted == std::vector<ArenaSlot>{active, cached}));
+    }
+    CHECK(!RoomCodeAllocator::server().codeFor("restart-active"));
+    cfg.originOffsetX += 2000;
+    SlotPool restarted{cfg, path};
+    auto const recovery = restarted.initialize(&err);
+    CHECK_MSG(recovery.has_value(), err);
+    CHECK_EQ(recovery->size(), std::size_t{2});
+    for (auto prior : {active, cached}) {
+        prior.state = SlotState::DirtyRecovery;
+        prior.dirty = true;
+        prior.roomId.clear();
+        prior.idleSinceMs = 0;
+        CHECK_EQ(recovery->at(static_cast<std::size_t>(prior.slotId)), prior);
+    }
+    CHECK(!restarted.allocate("map", "locked", 45, 11, 50, 300));
+    CHECK(!restarted.completeCleaning(active.slotId));
+    CHECK(restarted.beginCleaning(active.slotId));
+    CHECK(restarted.completeCleaning(active.slotId));
+    CHECK(!restarted.allocate("map", "still-locked", 45, 11, 50, 301));
+    CHECK(restarted.beginCleaning(cached.slotId));
+    CHECK(restarted.completeCleaning(cached.slotId));
+    auto const cleanLedger = SlotLedger{path}.loadNonEmpty(&err);
+    CHECK_MSG(cleanLedger && cleanLedger->empty(), err);
+    auto const fresh = restarted.allocate("map", "unlocked", 45, 11, 50, 302, &err);
+    CHECK_MSG(fresh.has_value(), err);
+    CHECK_EQ(fresh->slot.originX, active.originX + 2000);
+    CHECK_EQ(fresh->slot.state, SlotState::Building);
+
+    auto const editLedger = temp.path() / "edit-ledger.json";
+    ArenaSlot const editSlot{.slotId = SlotPool::kEditSlotId, .originX = 1000, .originY = 64,
+        .state = SlotState::Building, .templateId = "map", .roomId = "edit-lease", .sizeX = 4, .sizeY = 4, .sizeZ = 4};
+    {
+        SlotPool preflight{cfg, editLedger};
+        CHECK_MSG(preflight.initialize(&err).has_value(), err);
+        CHECK_MSG(preflight.reserveEdit(editSlot, &err), err);
+        CHECK(!preflight.reserveEdit(editSlot));
+    }
+    {
+        SlotPool preflightRestart{cfg, editLedger};
+        auto const none = preflightRestart.initialize(&err);
+        CHECK_MSG(none && none->empty(), err); // Crash before the first world write must not erase pre-existing terrain.
+        CHECK_MSG(preflightRestart.reserveEdit(editSlot, &err), err);
+        CHECK_MSG(preflightRestart.markEditWritable(editSlot.slotId, &err), err);
+        CHECK(!preflightRestart.forgetUnwrittenEdit(editSlot.slotId));
+    }
+    {
+        SlotPool writeRestart{cfg, editLedger};
+        auto const recoverEdit = writeRestart.initialize(&err);
+        CHECK_MSG(recoverEdit && recoverEdit->size() == 1, err);
+        CHECK_EQ(recoverEdit->front().slotId, SlotPool::kEditSlotId);
+        CHECK_EQ(recoverEdit->front().state, SlotState::DirtyRecovery);
+        CHECK(!writeRestart.allocate("map", "blocked-by-edit-recovery", 8, 8, 8, 400));
+        CHECK(writeRestart.beginCleaning(SlotPool::kEditSlotId));
+        CHECK(writeRestart.completeCleaning(SlotPool::kEditSlotId));
+        CHECK(writeRestart.allocate("map", "edit-cleared", 8, 8, 8, 401).has_value());
+    }
+}
+
+void testDirtyBlockTrackerDedupRestoreAndThreshold() {
+    using Result = DirtyBlockRecordResult;
+    using Entity = BlockEntitySnapshotState;
+    Block const original{}, replacement{}, water{};
+    DirtyBlockTracker tracker{3};
+    DirtyBlockSnapshot const high{{1, -2, 70, 5}, {0, 1, 2}, &original, &water, Entity::Present, {0x0A, 0x00}};
+    DirtyBlockSnapshot const low{{0, 3, 70, 1}, {1, 2, 0}, &original, nullptr, Entity::Absent, {}};
+    DirtyBlockSnapshot const next{{0, 3, 70, 2}, {1, 2, 1}, &original, std::nullopt, Entity::Uncaptured, {}};
+    auto changed = high;
+    changed.originalBlock = &replacement;
+    changed.originalLiquid = nullptr;
+    changed.blockEntityNbt = {0x01};
+    CHECK_EQ(tracker.record("one", high), Result::Recorded);
+    CHECK_EQ(tracker.record("one", next), Result::Recorded);
+    CHECK_EQ(tracker.record("one", low), Result::Recorded);
+    CHECK_EQ(tracker.record("one", changed), Result::AlreadyRecorded); // duplicates do not consume the limit
+    CHECK_EQ(tracker.record("two", changed), Result::Recorded);
+
+    auto plan = tracker.restorePlan("one");
+    CHECK(!plan.fullRebuildRequired);
+    CHECK_EQ(plan.blocks.size(), std::size_t{3});
+    CHECK_EQ(plan.blocks[0].worldPos, low.worldPos);
+    CHECK_EQ(plan.blocks[1].worldPos, next.worldPos);
+    CHECK_EQ(plan.blocks[2].worldPos, high.worldPos);
+    CHECK_EQ(plan.blocks[2].templatePos, high.templatePos);
+    CHECK_EQ(plan.blocks[2].originalBlock, &original);
+    CHECK_EQ(plan.blocks[2].originalLiquid, std::optional<Block const*>{&water});
+    CHECK_EQ(plan.blocks[2].blockEntityState, Entity::Present);
+    CHECK_EQ(plan.blocks[2].blockEntityNbt, high.blockEntityNbt);
+    CHECK_EQ(plan.blocks[0].originalLiquid, std::optional<Block const*>{nullptr});
+    CHECK(!plan.blocks[1].originalLiquid.has_value());
+    CHECK_EQ(tracker.restorePlan("one").blocks.size(), std::size_t{3}); // read is non-destructive
+
+    changed.worldPos.dimension = 0; // same XYZ, different dimension still counts as a distinct coordinate
+    CHECK_EQ(tracker.record("one", changed), Result::FullRebuildRequired);
+    plan = tracker.restorePlan("one");
+    CHECK(plan.fullRebuildRequired);
+    CHECK(plan.blocks.empty());
+    CHECK_EQ(tracker.record("one", high), Result::FullRebuildRequired);
+    auto const other = tracker.restorePlan("two");
+    CHECK(!other.fullRebuildRequired);
+    CHECK_EQ(other.blocks.size(), std::size_t{1});
+    CHECK_EQ(other.blocks[0].originalBlock, &replacement);
+    tracker.clearRoom("one");
+    CHECK(!tracker.restorePlan("one").fullRebuildRequired);
+    CHECK_EQ(tracker.record("one", high), Result::Recorded);
+    CHECK_EQ(tracker.restorePlan("two").blocks.size(), std::size_t{1});
+}
+
+// ============================================================================
+// 9. Bilingual resources and functional items (P3)
+// ============================================================================
+
+void testI18nBilingualLoadFormatAndFallback() {
+    std::filesystem::path const langDir{"resources/lang"};
+    CHECK(std::filesystem::is_regular_file(langDir / "zh_CN.json"));
+    CHECK(std::filesystem::is_regular_file(langDir / "en_US.json"));
+    CHECK(i18n::init(langDir, "zh_CN"));
+    CHECK_EQ(i18n::tr("ui.leave_confirm.title"), "确认撤离？");
+    CHECK_EQ(i18n::tr("ui.leave_confirm.title", "zh_CN"), "确认撤离？");
+    CHECK_EQ(i18n::tr("ui.leave_confirm.title", "en_US"), "Confirm Extraction?");
+    CHECK_EQ(i18n::tr("ui.leave_confirm.title", "EN-gb"), "Confirm Extraction?");
+    CHECK_EQ(i18n::trf("room.build.progress", "靶场", 42), "正在生成地图 靶场（42%）。");
+    CHECK_EQ(i18n::trfLocale("room.build.progress", "en_US", "Range", 42), "Building map Range (42%).");
+    CHECK_EQ(i18n::trfLocale("room.build.progress", "en_US", "Range"), "Building map {0} ({1}%).");
+    CHECK_EQ(i18n::tr("unit.missing.key", "en_US"), "unit.missing.key");
+    CHECK_EQ(i18n::trfLocale("unit.missing.{0}", "en_US", 42), "unit.missing.{0}");
+    i18n::setDefaultLocale("en_US");
+    CHECK_EQ(i18n::tr("ui.leave_confirm.title", "fr_FR"), "Confirm Extraction?");
+    i18n::setDefaultLocale("zh_CN");
+}
+
+void testI18nMissingTranslationFallsBackToDefaultCatalog() {
+    TempDirGuard temp("i18n-fallback");
+    auto const zh = temp.path() / "zh_CN.json";
+    auto const en = temp.path() / "en_US.json";
+    CHECK(JsonStorage::writeJsonAtomic(zh, {{"greeting", "你好 {0}"}, {"bad_format", "Broken {"}}));
+    CHECK(JsonStorage::writeJsonAtomic(en, {{"english_only", "English only"}}));
+    CHECK(i18n::init(temp.path(), "zh_CN"));
+    CHECK_EQ(i18n::trfLocale("greeting", "en_US", "队员"), "你好 队员");
+    CHECK_EQ(i18n::trfLocale("bad_format", "en_US", 42), "Broken {");
+    auto const owned = i18n::tr("greeting", "zh_CN");
+    CHECK(JsonStorage::writeJsonAtomic(zh, {{"greeting", "欢迎 {0}"}}));
+    CHECK(i18n::init(temp.path(), "zh_CN"));
+    CHECK_EQ(i18n::trfLocale("greeting", "en_US", "队员"), "欢迎 队员");
+    CHECK_EQ(owned, "你好 {0}");
+    CHECK(i18n::init("resources/lang", "zh_CN"));
+}
+
+void testRespawnWaitingHotbarLayout() {
+    using Kind = FunctionalItemKind;
+    std::array<std::optional<Kind>, 9> hostSlots{}, memberSlots{};
+    for (auto id = 0; id <= static_cast<int>(Kind::SetupSave); ++id) {
+        auto const& spec = specOf(static_cast<Kind>(id));
+        if (!spec.respawnWaitingSlot) continue;
+        auto const slot = *spec.respawnWaitingSlot;
+        CHECK(slot >= 0 && static_cast<std::size_t>(slot) < hostSlots.size());
+        auto const index = static_cast<std::size_t>(slot);
+        CHECK(!hostSlots[index].has_value());
+        CHECK(!spec.opOnly);
+        hostSlots[index] = spec.kind;
+        if (!spec.hostOnly) memberSlots[index] = spec.kind;
+    }
+    auto const none = std::nullopt;
+    CHECK_EQ(hostSlots, (std::array<std::optional<Kind>, 9>{
+        none, none, none, none, none, Kind::LoadoutSelector, none, Kind::HostConsole, Kind::LeaveRoom}));
+    CHECK_EQ(memberSlots, (std::array<std::optional<Kind>, 9>{
+        none, none, none, none, none, Kind::LoadoutSelector, none, none, Kind::LeaveRoom}));
+    CHECK(!specOf(Kind::TeamSelector).respawnWaitingSlot);
+    CHECK(!specOf(Kind::ReadyToggle).respawnWaitingSlot);
+}
+
+void testFunctionalItemsMetadataAndLeaveConfirm() {
+    using Kind = FunctionalItemKind;
+    using Action = LeaveConfirmAction;
+    using Phase = LeaveConfirmPhase;
+    struct Expected {
+        Kind kind;
+        std::string_view shortId;
+        std::array<int, 4> slots; // lobby, waiting, in game, setup; -1 means absent
+        bool opOnly;
+        bool hostOnly;
+        bool confirm;
+    };
+    constexpr Expected expected[] = {
+        {Kind::LobbyHub,         "lobby_hub",        { 5, -1, -1, -1}, false, false, false},
+        {Kind::GunsmithKit,      "gunsmith_kit",     { 6, -1, -1, -1}, false, false, false},
+        {Kind::ArmoryShop,       "armory_shop",      { 7, -1, -1, -1}, false, false, false},
+        {Kind::AdminPanel,       "admin_panel",      { 8, -1, -1, -1}, true,  false, false},
+        {Kind::TeamSelector,     "team_selector",    {-1,  4, -1, -1}, false, false, false},
+        {Kind::LoadoutSelector,  "loadout_selector", {-1,  5, -1, -1}, false, false, false},
+        {Kind::ReadyToggle,      "ready_toggle",     {-1,  6, -1, -1}, false, false, false},
+        {Kind::HostConsole,      "host_console",     {-1,  7,  7, -1}, false, true,  false},
+        {Kind::LeaveRoom,        "leave_room",       {-1,  8,  8, -1}, false, false, true },
+        {Kind::WandBounds,       "wand_bounds",      {-1, -1, -1,  0}, true,  false, false},
+        {Kind::MarkerGather,     "marker_gather",    {-1, -1, -1,  1}, true,  false, false},
+        {Kind::MarkerRed,        "marker_red",       {-1, -1, -1,  2}, true,  false, false},
+        {Kind::MarkerBlue,       "marker_blue",      {-1, -1, -1,  3}, true,  false, false},
+        {Kind::MarkerObjective,  "marker_objective", {-1, -1, -1,  4}, true,  false, false},
+        {Kind::SetupUndo,        "setup_undo",       {-1, -1, -1,  7}, true,  false, false},
+        {Kind::SetupSave,        "setup_save",       {-1, -1, -1,  8}, true,  false, false},
+    };
+    CHECK(i18n::init("resources/lang", "zh_CN"));
+    auto const manifest = JsonStorage::readJsonFile("resources/items/manifest.json");
+    CHECK(manifest.has_value());
+    auto const& manifestItems = manifest->at("items");
+    CHECK_EQ(manifestItems.size(), std::size(expected));
+    for (auto const& row : expected) {
+        auto const& spec = specOf(row.kind);
+        auto const shortId = std::string(row.shortId);
+        CHECK_EQ(spec.kind, row.kind);
+        CHECK_EQ(spec.itemId, "bedrockops:" + shortId);
+        CHECK_EQ(spec.hintKey, "ui.item_hint." + shortId);
+        CHECK(isFunctionalItemId(spec.itemId));
+        CHECK(!isFunctionalItemId(row.shortId));
+        CHECK(!spec.labelZh.empty() && !spec.labelEn.empty());
+        CHECK_NE(spec.labelZh, spec.labelEn);
+        CHECK_NE(i18n::tr(spec.hintKey, "zh_CN"), spec.hintKey);
+        CHECK_NE(i18n::tr(spec.hintKey, "en_US"), spec.hintKey);
+        auto const item = std::ranges::find_if(manifestItems, [&](nlohmann::json const& entry) {
+            return entry.at("id").get_ref<std::string const&>() == spec.itemId;
+        });
+        CHECK(item != manifestItems.end());
+        CHECK_EQ(item->at("labelZh").get_ref<std::string const&>(), spec.labelZh);
+        CHECK_EQ(item->at("confirmOnUse"), row.confirm);
+        std::array const slots{spec.lobbySlot, spec.waitingSlot, spec.inGameSlot, spec.setupSlot};
+        for (std::size_t i = 0; i < slots.size(); ++i) CHECK_EQ(slots[i].value_or(-1), row.slots[i]);
+        CHECK_EQ(spec.opOnly, row.opOnly);
+        CHECK_EQ(spec.hostOnly, row.hostOnly);
+        CHECK_EQ(spec.confirmOnUse, row.confirm);
+        CHECK_EQ(requiresLeaveConfirmation(row.kind), row.confirm);
+    }
+    CHECK(!isFunctionalItemId("bedrockops:unknown"));
+    CHECK(!isFunctionalItemId("gamemod:lobby_hub"));
+    CHECK(!isFunctionalItemId("minecraft:paper"));
+    auto const invalid = static_cast<Kind>(std::size(expected));
+    CHECK(!requiresLeaveConfirmation(invalid));
+    bool threw = false;
+    try { (void)specOf(invalid); } catch (std::out_of_range const&) { threw = true; }
+    CHECK(threw);
+
+    LeaveConfirmTracker tracker;
+    auto const first = tracker.onUse("alice", "room", Phase::Waiting, 10);
+    CHECK_EQ(first.action, Action::Prompt);
+    CHECK(first.promptId != 0);
+    CHECK_EQ(tracker.onUse("alice", "room", Phase::Waiting, 10).action, Action::Ignored);
+    auto const second = tracker.onUse("alice", "room", Phase::Waiting, 11);
+    CHECK_EQ(second.action, Action::Confirmed);
+    CHECK_EQ(second.promptId, first.promptId);
+    CHECK(!tracker.onClientResponse("alice", "room", Phase::Waiting, 12, first.promptId, true));
+}
+
+void testLeaveConfirmClientResponseAndTimeout() {
+    using Action = LeaveConfirmAction;
+    using Phase = LeaveConfirmPhase;
+    LeaveConfirmTracker tracker;
+    auto const first = tracker.onUse("alice", "room", Phase::InGame, 10);
+    CHECK_EQ(first.action, Action::Prompt);
+    CHECK_EQ(first.expireTick, std::uint64_t{110});
+    CHECK_EQ(LeaveConfirmTracker::kWindowTicks, std::uint64_t{100});
+    CHECK(!tracker.onClientResponse("bob", "room", Phase::InGame, 11, first.promptId, true));
+    CHECK(!tracker.onClientResponse("alice", "room", Phase::InGame, 12, first.promptId + 1, true));
+    CHECK(tracker.onClientResponse("alice", "room", Phase::InGame, 109, first.promptId, true));
+    CHECK(!tracker.onClientResponse("alice", "room", Phase::InGame, 109, first.promptId, true));
+
+    auto const cancelled = tracker.onUse("alice", "room", Phase::InGame, 120);
+    CHECK(!tracker.onClientResponse("alice", "room", Phase::InGame, 121, cancelled.promptId, false));
+    CHECK(!tracker.onClientResponse("alice", "room", Phase::InGame, 122, cancelled.promptId, true));
+    auto const stale = tracker.onUse("alice", "room", Phase::InGame, 130);
+    CHECK(!tracker.onClientResponse("alice", "room", Phase::InGame, 230, stale.promptId, true));
+    auto const fresh = tracker.onUse("alice", "room", Phase::InGame, 230);
+    CHECK_EQ(fresh.action, Action::Prompt);
+    CHECK_NE(fresh.promptId, stale.promptId);
+    tracker.pruneExpired(fresh.expireTick);
+    CHECK(!tracker.onClientResponse("alice", "room", Phase::InGame, fresh.expireTick, fresh.promptId, true));
+}
+
+void testLeaveConfirmRoomPhaseAndSessionTransitions() {
+    using Action = LeaveConfirmAction;
+    using Phase = LeaveConfirmPhase;
+    LeaveConfirmTracker tracker;
+    auto const previous = tracker.onUse("alice", "a", Phase::Waiting, 10);
+    CHECK(!tracker.onClientResponse("alice", "b", Phase::Waiting, 11, previous.promptId, true));
+    CHECK(!tracker.onClientResponse("alice", "a", Phase::Waiting, 12, previous.promptId, true));
+    auto const current = tracker.onUse("alice", "b", Phase::Waiting, 13);
+    CHECK_EQ(current.action, Action::Prompt);
+    auto const spectating = tracker.onUse("alice", "b", Phase::Spectating, 14);
+    CHECK_EQ(spectating.action, Action::Prompt);
+    CHECK_NE(spectating.promptId, current.promptId);
+    CHECK(!tracker.onClientResponse("alice", "b", Phase::Spectating, 15, current.promptId, true));
+    tracker.invalidate("alice");
+    CHECK(!tracker.onClientResponse("alice", "b", Phase::Spectating, 16, spectating.promptId, true));
+    CHECK_EQ(tracker.onUse("alice", "b", Phase::Unavailable, 17).action, Action::Ignored);
+    CHECK_EQ(tracker.onUse("alice", "b", Phase::RespawnWait, 18).action, Action::Prompt);
+}
+
+// ============================================================================
+// 10. Shop, wallet, and eligible-match supplies/rewards (P5)
+// ============================================================================
+
+using economy::CurrencyType;
+using economy::PurchaseResult;
+
+std::filesystem::path const kShopPath{"data/shop.json"};
+
+class EconomyFixture {
+public:
+    explicit EconomyFixture(std::filesystem::path const& shopPath = kShopPath)
+        : dbPath(temp.path() / "economy.db"), service(economy::EconomyService::getInstance()) {
+        std::string err;
+        CHECK_MSG(service.open(dbPath, shopPath, &err), err);
+    }
+    ~EconomyFixture() { service.close(); }
+    EconomyFixture(EconomyFixture const&) = delete;
+    EconomyFixture& operator=(EconomyFixture const&) = delete;
+
+    [[nodiscard]] nlohmann::json snapshot(std::string_view uuid) const {
+        auto const state = service.exportClientSnapshot(uuid);
+        CHECK(state.has_value());
+        return *state;
+    }
+
+private:
+    TempDirGuard temp{"economy"};
+
+public:
+    std::filesystem::path const dbPath;
+    economy::EconomyService& service;
+};
+
+using SqliteHandle = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
+using StatementHandle = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
+
+SqliteHandle openTestSqlite(std::filesystem::path const& path, int flags) {
+    sqlite3* raw = nullptr;
+    auto const rc = sqlite3_open_v2(JsonStorage::pathToUtf8(path).c_str(), &raw, flags, nullptr);
+    SqliteHandle db(raw, &sqlite3_close);
+    CHECK_MSG(rc == SQLITE_OK, sqlite3_errstr(rc));
+    return db;
+}
+
+std::array<std::int64_t, 4> economyRowCounts(std::filesystem::path const& path) {
+    auto const db = openTestSqlite(path, SQLITE_OPEN_READONLY);
+    sqlite3_stmt* raw = nullptr;
+    auto const rc = sqlite3_prepare_v2(db.get(), R"sql(
+        SELECT (SELECT count(*) FROM player_wallets), (SELECT count(*) FROM player_ownerships),
+               (SELECT count(*) FROM player_supplies), (SELECT count(*) FROM player_economy_ledger);
+    )sql", -1, &raw, nullptr);
+    StatementHandle stmt(raw, &sqlite3_finalize);
+    CHECK_MSG(rc == SQLITE_OK, sqlite3_errmsg(db.get()));
+    CHECK_EQ(sqlite3_step(stmt.get()), SQLITE_ROW);
+    return {sqlite3_column_int64(stmt.get(), 0), sqlite3_column_int64(stmt.get(), 1),
+            sqlite3_column_int64(stmt.get(), 2), sqlite3_column_int64(stmt.get(), 3)};
+}
+
+economy::PurchaseRequest quote(economy::ShopCatalog const& catalog, std::string_view uuid, std::string_view nonce,
+                              std::string_view sku, std::int64_t quantity = 1) {
+    auto const* item = catalog.findItem(sku);
+    CHECK_MSG(item != nullptr, std::string(sku));
+    return {std::string(uuid), std::string(nonce), item->skuId, quantity, item->currency, item->price, catalog.catalogHash};
+}
+
+void testEconomyShopCatalogAndAtomicTx() {
+    using Category = economy::ShopCategory;
+    EconomyFixture fixture;
+    auto& service = fixture.service;
+    auto const catalog = service.getCatalog();
+    CHECK_EQ(catalog.schemaVersion, 1);
+    auto const& hash = catalog.catalogHash;
+    CHECK_EQ(hash.size(), std::size_t{16});
+    CHECK(hash.find_first_not_of("0123456789abcdef") == std::string::npos);
+    std::set<Category> categories;
+    for (auto const& item : catalog.items) categories.insert(item.category);
+    std::set<Category> const expected{Category::Primary, Category::Secondary, Category::Melee, Category::Tactical,
+                                     Category::Attachment, Category::Preset, Category::Supply};
+    CHECK_EQ(categories, expected);
+    auto const wireCatalog = service.exportCatalogSnapshot();
+    CHECK_EQ(wireCatalog.at("categoryKeys").size(), expected.size());
+    CHECK_EQ(wireCatalog.at("catalogHash"), hash);
+    for (auto cat : expected) CHECK(wireCatalog.at("categoryKeys").contains(economy::toString(cat)));
+
+    CHECK(service.grantCurrency("buyer", CurrencyType::ArenaCoins, 650, "coins", "fixture"));
+    CHECK(service.grantCurrency("buyer", CurrencyType::KillPoints, 200, "points", "fixture"));
+    auto const rifle = quote(catalog, "buyer", "rifle", "shop_m4a1_bare");
+    auto const scope = quote(catalog, "buyer", "scope", "shop_scope_acog");
+    auto const preset = quote(catalog, "buyer", "preset", "shop_assault_default");
+    auto const rejectUnchanged = [&](economy::PurchaseRequest const& request, PurchaseResult result) {
+        auto const before = fixture.snapshot(request.uuid);
+        auto const counts = economyRowCounts(fixture.dbPath);
+        CHECK_EQ(service.executePurchase(request), result);
+        CHECK_EQ(fixture.snapshot(request.uuid), before);
+        CHECK_EQ(economyRowCounts(fixture.dbPath), counts);
+    };
+
+    auto bad = rifle;
+    ++bad.expectedUnitPrice;
+    rejectUnchanged(bad, PurchaseResult::PriceMismatch);
+    bad = rifle;
+    bad.expectedCurrency = CurrencyType::KillPoints;
+    rejectUnchanged(bad, PurchaseResult::PriceMismatch);
+    bad = rifle;
+    bad.shopCatalogHash = "stale-catalog";
+    rejectUnchanged(bad, PurchaseResult::PriceMismatch);
+    bad.shopCatalogHash.clear();
+    rejectUnchanged(bad, PurchaseResult::PriceMismatch);
+    rejectUnchanged(scope, PurchaseResult::PrerequisiteMissing);
+    rejectUnchanged(quote(catalog, "buyer", "over-limit", "shop_spare_ammo_ticket", 100), PurchaseResult::LimitReached);
+
+    // The rejected quotes above did not poison these same nonces.
+    CHECK_EQ(service.executePurchase(rifle), PurchaseResult::Success);
+    rejectUnchanged(rifle, PurchaseResult::AlreadyProcessedIdempotent);
+    bad = rifle;
+    bad.txNonce = "already-owned";
+    rejectUnchanged(bad, PurchaseResult::AlreadyOwned);
+    rejectUnchanged(preset, PurchaseResult::InsufficientFunds); // prerequisite now met; 150 < 300 coins
+    CHECK_EQ(service.executePurchase(scope), PurchaseResult::Success);
+    auto const state = fixture.snapshot("buyer");
+    CHECK_EQ(state.at("wallet").get<economy::PlayerWallet>(), (economy::PlayerWallet{"buyer", 100, 150}));
+    auto const owned = state.at("ownerships").get<std::vector<economy::PlayerOwnershipEntry>>();
+    CHECK_EQ(owned.size(), std::size_t{2});
+    CHECK(std::ranges::any_of(owned, [](auto const& entry) { return entry.itemId == "m4a1_bare" && entry.source == "shop"; }));
+    CHECK(std::ranges::any_of(owned, [](auto const& entry) { return entry.itemId == "scope_acog" && entry.source == "shop"; }));
+    CHECK_EQ(state.at("purchaseLimitsRemaining").at(rifle.skuId), 0);
+    CHECK_EQ(state.at("purchaseLimitsRemaining").at(scope.skuId), 0);
+    CHECK(state.at("supplies").empty());
+    CHECK((economyRowCounts(fixture.dbPath) == std::array<std::int64_t, 4>{2, 2, 0, 4}));
+
+    economy::EconomyStore readback;
+    CHECK(readback.open(fixture.dbPath));
+    auto const ledger = readback.getRecentLedger("buyer");
+    CHECK_EQ(ledger.size(), std::size_t{4});
+    CHECK_EQ(ledger[0].txNonce, scope.txNonce);
+    CHECK_EQ(ledger[0].txType, "shop_buy");
+    CHECK_EQ(ledger[0].currency, "kill_points");
+    CHECK_EQ(ledger[0].deltaAmount, -100);
+    CHECK_EQ(ledger[0].balanceAfter, 100);
+    CHECK_EQ(ledger[1].txNonce, rifle.txNonce);
+    CHECK_EQ(ledger[1].currency, "arena_coins");
+    CHECK_EQ(ledger[1].deltaAmount, -500);
+    CHECK_EQ(ledger[1].balanceAfter, 150);
+}
+
+void testEconomyCatalogHashReloadIsStableAndRejectsStaleQuotes() {
+    TempDirGuard temp("shop-reload");
+    auto const path = temp.path() / "shop.json";
+    auto const source = JsonStorage::readJsonFile(kShopPath);
+    CHECK(source.has_value());
+    CHECK(JsonStorage::writeJsonAtomic(path, *source));
+    EconomyFixture fixture{path};
+    auto& service = fixture.service;
+    auto const initial = service.getCatalog();
+    auto const stale = quote(initial, "buyer", "reload-purchase", "shop_iron_sword");
+    auto updated = *source;
+    updated["catalogHash"] = "not-the-authoritative-hash";
+    CHECK(JsonStorage::writeJsonAtomic(path, updated));
+    CHECK(service.reloadCatalog());
+    CHECK_EQ(service.getCatalog(), initial);
+
+    // A display-only change keeps the price and currency unchanged, isolating the hash guard.
+    updated["items"][0]["displayName"] = "Display-only change";
+    CHECK(JsonStorage::writeJsonAtomic(path, updated));
+    CHECK(service.reloadCatalog());
+    auto const changed = service.getCatalog();
+    CHECK_NE(changed.catalogHash, initial.catalogHash);
+    CHECK_NE(changed.catalogHash, "not-the-authoritative-hash");
+    CHECK_EQ(service.executePurchase(stale), PurchaseResult::PriceMismatch);
+    CHECK(service.grantCurrency("buyer", CurrencyType::KillPoints, stale.expectedUnitPrice, "grant", "fixture"));
+    auto fresh = stale;
+    fresh.shopCatalogHash = changed.catalogHash;
+    CHECK_EQ(service.executePurchase(fresh), PurchaseResult::Success);
+
+    updated["items"] = "invalid-catalog";
+    CHECK(JsonStorage::writeJsonAtomic(path, updated));
+    std::string err;
+    CHECK(!service.reloadCatalog(&err));
+    CHECK(!err.empty());
+    CHECK_EQ(service.getCatalog(), changed);
+}
+
+void testEconomyDualCurrencyGrantsAreIdempotent() {
+    EconomyFixture fixture;
+    auto& service = fixture.service;
+    CHECK(service.grantCurrency("alice", CurrencyType::KillPoints, 17, "grant-k", "fixture"));
+    CHECK(service.grantCurrency("alice", CurrencyType::ArenaCoins, 80, "grant-a", "fixture"));
+    CHECK(service.grantCurrency("alice", CurrencyType::KillPoints, 17, "grant-k", "same-request"));
+    CHECK(service.grantCurrency("alice", CurrencyType::ArenaCoins, 80, "grant-a", "same-request"));
+    CHECK(!service.grantCurrency("alice", CurrencyType::ArenaCoins, -1, "negative", "fixture"));
+    CHECK((economyRowCounts(fixture.dbPath) == std::array<std::int64_t, 4>{2, 0, 0, 2}));
+
+    economy::EconomyStore readback;
+    CHECK(readback.open(fixture.dbPath));
+    CHECK_EQ(readback.getWallet("alice"), (economy::PlayerWallet{"alice", 17, 80}));
+    auto const ledger = readback.getRecentLedger("alice");
+    CHECK_EQ(ledger.size(), std::size_t{2});
+    CHECK_EQ(ledger[0].currency, "arena_coins");
+    CHECK_EQ(ledger[0].deltaAmount, 80);
+    CHECK_EQ(ledger[1].currency, "kill_points");
+    CHECK_EQ(ledger[1].deltaAmount, 17);
+}
+
+void testEconomyPurchaseRollsBackIfLedgerWriteFails() {
+    EconomyFixture fixture;
+    auto& service = fixture.service;
+    auto const sword = quote(service.getCatalog(), "buyer", "rollback", "shop_iron_sword");
+    CHECK(service.grantCurrency("buyer", CurrencyType::KillPoints, 40, "grant", "fixture"));
+    auto const before = fixture.snapshot("buyer");
+    auto const counts = economyRowCounts(fixture.dbPath);
+    auto const db = openTestSqlite(fixture.dbPath, SQLITE_OPEN_READWRITE);
+    // ABORT only the last statement, not the transaction: the store must undo the earlier debit and grant.
+    CHECK_EQ(sqlite3_exec(db.get(), R"sql(
+        CREATE TRIGGER l0_fail_purchase_ledger BEFORE INSERT ON player_economy_ledger
+        WHEN NEW.tx_type = 'shop_buy' BEGIN SELECT RAISE(ABORT, 'L0 injected ledger failure'); END;
+    )sql", nullptr, nullptr, nullptr), SQLITE_OK);
+    CHECK_EQ(service.executePurchase(sword), PurchaseResult::DbError);
+    CHECK_EQ(fixture.snapshot("buyer"), before);
+    CHECK_EQ(economyRowCounts(fixture.dbPath), counts);
+    CHECK_EQ(sqlite3_exec(db.get(), "DROP TRIGGER l0_fail_purchase_ledger;", nullptr, nullptr, nullptr), SQLITE_OK);
+    CHECK_EQ(service.executePurchase(sword), PurchaseResult::Success); // same nonce is still usable
+    auto const after = fixture.snapshot("buyer");
+    CHECK_EQ(after.at("wallet").at("killPoints"), 15);
+    CHECK_EQ(after.at("ownerships").size(), std::size_t{1});
+    CHECK((economyRowCounts(fixture.dbPath) == std::array<std::int64_t, 4>{1, 1, 0, 2}));
+}
+
+void testEconomyPrivateAndSinglePlayerAiMatchesDoNotWriteRewards() {
+    EconomyFixture fixture;
+    auto& service = fixture.service;
+    // Room classification is a caller responsibility; P5 receives the authoritative false flag.
+    economy::MatchRewardRequest cases[]{
+        {.uuid = "private-player", .matchId = "private-room", .isEligibleForRewards = false,
+         .won = true, .kills = 6, .headshots = 2},
+        {.uuid = "solo-player", .matchId = "single-player-ai", .isEligibleForRewards = false,
+         .won = true, .kills = 6, .headshots = 2},
+    };
+    for (auto const& match : cases) {
+        std::string err;
+        auto const receipt = service.settleMatchRewards(match, {}, &err);
+        CHECK_MSG(receipt.has_value(), err);
+        CHECK_EQ(receipt->killPoints, 0);
+        CHECK_EQ(receipt->arenaCoins, 0);
+        CHECK(!receipt->alreadyProcessed && !receipt->dailyCoinCapReached);
+        CHECK(service.consumeActiveSuppliesForMatch(match.uuid, match.matchId, false).empty());
+        CHECK((economyRowCounts(fixture.dbPath) == std::array<std::int64_t, 4>{0, 0, 0, 0}));
+    }
+    for (auto& match : cases) {
+        match.isEligibleForRewards = true; // positive control with identical player/match IDs
+        auto const receipt = service.settleMatchRewards(match);
+        CHECK(receipt.has_value());
+        CHECK_EQ(receipt->killPoints, 6);
+        CHECK_EQ(receipt->arenaCoins, 150); // 30 finish + 50 win + 6*10 kills + 2*5 headshots
+        auto const replay = service.settleMatchRewards(match);
+        CHECK(replay && replay->alreadyProcessed);
+        CHECK_EQ(replay->killPoints, 0);
+        CHECK_EQ(replay->arenaCoins, 0);
+    }
+    CHECK((economyRowCounts(fixture.dbPath) == std::array<std::int64_t, 4>{4, 0, 0, 4}));
+}
+
+void testEconomySupplyPurchaseActivationAndEligibleStart() {
+    EconomyFixture fixture;
+    auto& service = fixture.service;
+    auto const ticket = quote(service.getCatalog(), "buyer", "supply", "shop_spare_ammo_ticket", 2);
+    CHECK(service.grantCurrency("buyer", CurrencyType::ArenaCoins, 1000, "grant", "fixture"));
+    CHECK_EQ(service.executePurchase(ticket), PurchaseResult::Success);
+    CHECK_EQ(service.executePurchase(ticket), PurchaseResult::AlreadyProcessedIdempotent);
+    auto const state = fixture.snapshot("buyer");
+    CHECK_EQ(state.at("wallet").at("arenaCoins"), 760);
+    CHECK(state.at("ownerships").empty());
+    CHECK_EQ(state.at("purchaseLimitsRemaining").at(ticket.skuId), 97); // buy 2 packs, not 10 individual grants
+    auto const supply = [&]() {
+        auto const snapshot = fixture.snapshot("buyer");
+        auto const entries = snapshot.at("supplies").get<std::vector<economy::PlayerSupplyEntry>>();
+        CHECK_EQ(entries.size(), std::size_t{1});
+        CHECK_EQ(entries[0].skuId, ticket.skuId);
+        return entries[0];
+    };
+    CHECK_EQ(supply().quantity, 10);
+    CHECK_EQ(supply().activeMatchesRemaining, 0);
+    CHECK(!service.activateSupplyForNextMatch("buyer", ticket.skuId, false));
+    CHECK_EQ(fixture.snapshot("buyer"), state);
+    CHECK(service.activateSupplyForNextMatch("buyer", ticket.skuId, true));
+    CHECK(!service.activateSupplyForNextMatch("buyer", ticket.skuId, true));
+    auto const active = supply();
+    CHECK_EQ(active.quantity, 9);
+    CHECK_EQ(active.durationMatches, 1);
+    CHECK_EQ(active.activeMatchesRemaining, 1);
+    auto const activeCounts = economyRowCounts(fixture.dbPath);
+    CHECK(service.consumeActiveSuppliesForMatch("buyer", "private", false).empty());
+    CHECK(service.consumeActiveSuppliesForMatch("buyer", "", true).empty());
+    CHECK_EQ(economyRowCounts(fixture.dbPath), activeCounts);
+    CHECK_EQ(supply(), active);
+
+    auto const used = service.consumeActiveSuppliesForMatch("buyer", "ranked-1", true);
+    CHECK_EQ(used.size(), std::size_t{1});
+    CHECK_EQ(used[0].skuId, ticket.skuId);
+    CHECK_EQ(used[0].consumableKind, "reserve_ammo_boost");
+    CHECK_EQ(used[0].quantity, 9);
+    CHECK_EQ(used[0].activeMatchesRemaining, 0);
+    CHECK_EQ(supply(), used[0]);
+    // A replay must not spend a newly activated use, even though stock is now available again.
+    CHECK(service.activateSupplyForNextMatch("buyer", ticket.skuId, true));
+    auto const rearmed = supply();
+    CHECK_EQ(rearmed.quantity, 8);
+    CHECK_EQ(rearmed.activeMatchesRemaining, 1);
+    auto const rearmedCounts = economyRowCounts(fixture.dbPath);
+    CHECK(service.consumeActiveSuppliesForMatch("buyer", "ranked-1", true).empty());
+    CHECK_EQ(economyRowCounts(fixture.dbPath), rearmedCounts);
+    CHECK_EQ(supply(), rearmed);
+    auto const usedAgain = service.consumeActiveSuppliesForMatch("buyer", "ranked-2", true);
+    CHECK_EQ(usedAgain.size(), std::size_t{1});
+    CHECK_EQ(supply().activeMatchesRemaining, 0);
+}
+
 } // namespace
 
-int main() {
+int wmain(int argc, wchar_t const* const* argv) {
+    if (argc != 2 || !std::filesystem::is_directory(argv[1])) {
+        std::cerr << "Run tests/unit/run_unit_tests.ps1 to provision a temporary test directory.\n";
+        return 1;
+    }
+    gScratchDir = argv[1];
+
     struct TestCase {
         char const*           name;
         std::function<void()> fn;
@@ -1653,6 +2794,12 @@ int main() {
         {"base64_whitespace_and_invalid_rejection",       testBase64WhitespaceAndInvalidRejection       },
         {"types_location_and_arena_bounds",               testLocationDistanceAndArenaBounds            },
         {"types_json_roundtrip",                          testTypesJsonRoundtrip                        },
+        {"room_protocol_host_config_and_action",          testRoomProtocolHostConfigAndAction           },
+        {"manual_respawn_eligibility_and_cooldown",        testManualRespawnEligibilityAndCooldown       },
+        {"factory_oem_requires_exact_gun_identity",       testOemTemplateGunIdentity                     },
+        {"factory_oem_display_name_deduplicates_prefix",  testFactoryOemDisplayNameDeduplicatesPrefix    },
+        {"armory_access_requires_listing_or_ownership",   testArmoryAccessRequiresListingOrOwnership     },
+        {"empty_team_forfeit_json_default_and_override",  testEmptyTeamForfeitJsonDefaultAndOverride      },
         {"room_types_validate_params",                    testRoomParamsValidation                      },
         {"room_types_validate_points",                    testRoomPointsValidation                      },
         {"spawn_selector_farthest_from_enemy",            testSpawnSelectorFarthestFromEnemy            },
@@ -1671,6 +2818,26 @@ int main() {
         {"sqlite_db_migrates_preview_match_history",       testSqliteLegacyMatchMigration              },
         {"weapon_points_purchase_and_persistence",        testWeaponUnlockBalances                    },
         {"tacz_pack_accepts_only_identical_duplicate_keys", testTaCZPackJsonIdenticalDuplicate         },
+        {"tacz_pack_gun_type_is_normalized", testTaCZPackGunType},
+        {"sgpk_zyx_non_cubic_and_macro_tile_plan", testSgpkZyxNonCubicAndMacroTilePlan},
+        {"sgpk_rejects_corruption_and_multiple_structures", testSgpkCorruptionAndMultipleStructuresRejected},
+        {"sgpk_plan_cache_eviction_and_invalidation", testSgpkPlanCacheEvictionAndInvalidation},
+        {"slot_pool_clearance_lobby_exclusion_ttl_and_ledger", testSlotPoolClearanceLobbyExclusionTtlAndLedger},
+        {"slot_pool_retires_only_matching_idle_caches", testSlotPoolRetiresOnlyMatchingIdleCaches},
+        {"slot_ledger_restart_locks_all_recovery_slots", testSlotLedgerRestartLocksAllRecoverySlots},
+        {"dirty_block_tracker_dedup_restore_and_threshold", testDirtyBlockTrackerDedupRestoreAndThreshold},
+        {"i18n_bilingual_load_format_and_fallback", testI18nBilingualLoadFormatAndFallback},
+        {"i18n_missing_translation_falls_back_to_default_catalog", testI18nMissingTranslationFallsBackToDefaultCatalog},
+        {"functional_items_metadata_and_leave_confirm", testFunctionalItemsMetadataAndLeaveConfirm},
+        {"respawn_waiting_hotbar_layout", testRespawnWaitingHotbarLayout},
+        {"leave_confirm_client_response_and_timeout", testLeaveConfirmClientResponseAndTimeout},
+        {"leave_confirm_room_phase_and_session_transitions", testLeaveConfirmRoomPhaseAndSessionTransitions},
+        {"economy_shop_catalog_and_atomic_tx", testEconomyShopCatalogAndAtomicTx},
+        {"economy_catalog_hash_reload_rejects_stale_quotes", testEconomyCatalogHashReloadIsStableAndRejectsStaleQuotes},
+        {"economy_dual_currency_grants_are_idempotent", testEconomyDualCurrencyGrantsAreIdempotent},
+        {"economy_purchase_rolls_back_if_ledger_write_fails", testEconomyPurchaseRollsBackIfLedgerWriteFails},
+        {"economy_private_and_single_player_ai_matches_do_not_write_rewards", testEconomyPrivateAndSinglePlayerAiMatchesDoNotWriteRewards},
+        {"economy_supply_purchase_activation_and_eligible_start", testEconomySupplyPurchaseActivationAndEligibleStart},
     };
 
     int passed = 0;

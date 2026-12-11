@@ -4,9 +4,9 @@
 #include "core/Config.h"
 
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
-
-class ItemStack;
 
 namespace gamemod_tacz {
 
@@ -26,16 +26,27 @@ struct AuditResult {
     std::vector<ArmoryItem> const& allArmory
 );
 
-[[nodiscard]] AuditResult auditGunStack(
-    ItemStack const&               stack,
-    ArmoryItem const&              baseWeapon,
-    std::vector<ArmoryItem> const& allArmory,
-    TaczConfig const&              taczCfg,
-    bool                           strictWhitelist,
-    std::string const&              trustedCurrentGunB64 = {}
+// Require the ID exposed by the SDK and the ID in the serialized template to both match the base gun.
+[[nodiscard]] constexpr bool matchesTemplateGunIdentity(
+    std::string_view baseId, std::string_view sdkGunId, std::string_view nbtGunId
+) noexcept {
+    return !baseId.empty() && baseId == sdkGunId && baseId == nbtGunId;
+}
+
+// Factory SDK defaults first, then any additional virtual OEM slots/IDs from the armory template.
+[[nodiscard]] std::vector<std::pair<AttachmentSlot, std::string>> extractFactoryOemAttachments(
+    ArmoryItem const& base, TaczConfig const& cfg
 );
 
-// Input is declarative. Never pass a player-owned bakedItemNbtB64 as the template.
+// Only an exact slot/ID from a server-owned template of the same gun qualifies as virtual OEM.
+// Never pass a player-owned bakedItemNbtB64 as the template.
+[[nodiscard]] bool isTrustedVirtualOemAttachment(
+    ArmoryItem const& baseWeapon, std::string const& trustedTemplateB64, TaczConfig const& cfg,
+    AttachmentSlot slot, std::string_view attachmentId
+);
+
+// Input is declarative. New attachments require enabled armory rows and both pack and live SDK checks.
+// Factory OEM attachments are copied from trusted templates, never from player-supplied NBT.
 [[nodiscard]] AuditResult rebuildGunStack(
     ArmoryItem const& baseWeapon,
     std::array<std::string, kAttachmentSlotCount> const& targetAttachmentIds,

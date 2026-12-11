@@ -19,7 +19,8 @@ class ItemStackBase;
 
 namespace gamemod_tacz::TaczNbtCodec {
 
-inline constexpr std::string_view kSandboxMarkerKey = "gamemod_tacz_sandbox";
+inline constexpr std::string_view kInspectTempKey = "gamemod_tacz_inspect_temp";
+
 inline constexpr std::string_view kActionTagKey     = "gamemod_action";
 inline constexpr std::string_view kItemLockKey      = "minecraft:item_lock";
 
@@ -52,13 +53,6 @@ void clearInstalledAttachments(ItemStack& stack);
 // Matches the configured native IDs even when their NBT is absent/malformed.
 [[nodiscard]] bool isTaczItemType(ItemStackBase const& stack, TaczConfig const& cfg = {});
 
-[[nodiscard]] ItemStack createAmmoBox(
-    std::string const& ammoId,
-    int                totalRounds,
-    int                level = 1,
-    TaczConfig const&  cfg   = {}
-);
-
 [[nodiscard]] ItemStack createAmmoStack(
     std::string const& ammoId,
     int                count,
@@ -76,9 +70,9 @@ void clearInstalledAttachments(ItemStack& stack);
 
 [[nodiscard]] std::optional<std::string> readCustomTag(ItemStackBase const& stack, std::string const& tagKey);
 
-void               markSandboxItem(ItemStack& stack);
-void               clearSandboxMarker(ItemStack& stack);
-[[nodiscard]] bool isSandboxItem(ItemStackBase const& stack);
+// Reject stale temporary refit stock in old armory/kit NBT; no sessions are created.
+[[nodiscard]] bool isRetiredRefitItem(ItemStackBase const& stack);
+[[nodiscard]] bool isInspectTemporary(ItemStackBase const& stack);
 
 [[nodiscard]] ItemStack createTeamHelmet(TeamId team);
 

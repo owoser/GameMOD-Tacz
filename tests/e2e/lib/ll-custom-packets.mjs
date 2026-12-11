@@ -4,7 +4,7 @@
  *
  * Implements the client side of LeviLamina's `levilamina:register` handshake so
  * bedboo bots can connect cleanly to LeviLamina servers running mods that emit
- * clientbound custom packets (such as TACZ-Bedrock v1.2.0-beta.1), decode/record
+ * clientbound custom packets (such as TACZ-Bedrock v1.2.0-beta.2), decode/record
  * those packets on the bot, and avoid bedrock-protocol parse errors on packet ID 201.
  */
 
@@ -43,7 +43,7 @@ export function makePacketRuntimeId(id, version = 0) {
 export const REGISTER_PACKET_ID = makePacketRuntimeId('levilamina:register', 0);
 
 /**
- * Default clientbound packets declared required by TACZ-Bedrock v1.2.0-beta.1
+ * Default clientbound packets declared required by TACZ-Bedrock v1.2.0-beta.2
  * (from MRUIAW/TACZ-Bedrock src/net/PacketContract.cpp).
  */
 export const DEFAULT_TACZ_CLIENT_PACKETS = [
@@ -61,7 +61,7 @@ export const DEFAULT_TACZ_CLIENT_PACKETS = [
   { name: 'tacz::net::HudToastPacket', version: 1 },
 ];
 
-function readUnsignedVarInt(buf, offset) {
+export function readUnsignedVarInt(buf, offset) {
   let result = 0n;
   let shift = 0n;
   let pos = offset;
@@ -77,7 +77,7 @@ function readUnsignedVarInt(buf, offset) {
   throw new Error('Unexpected EOF reading VarInt');
 }
 
-function writeUnsignedVarInt(value) {
+export function writeUnsignedVarInt(value) {
   let v = BigInt(value);
   const bytes = [];
   do {
@@ -89,17 +89,25 @@ function writeUnsignedVarInt(value) {
   return Buffer.from(bytes);
 }
 
-export function encodeRegisterPacket(runtimeIds, registered = true) {
+export function encodeCustomPacket(runtimeId, payload) {
   const header = writeUnsignedVarInt(LEVILAMINA_RUNTIME_PACKET_ID);
-  const idBuf = Buffer.allocUnsafe(8);
-  idBuf.writeBigUInt64LE(REGISTER_PACKET_ID, 0);
+  const id = Buffer.alloc(8);
+  id.writeBigUInt64LE(runtimeId);
+  return Buffer.concat([header, id, payload]);
+}
+
+export function sendCustomPacket(client, name, version, payload) {
+  client.sendBuffer(encodeCustomPacket(makePacketRuntimeId(name, version), payload), true);
+}
+
+export function encodeRegisterPacket(runtimeIds, registered = true) {
   const regBuf = Buffer.from([registered ? 1 : 0]);
   const countBuf = writeUnsignedVarInt(runtimeIds.length);
   const listBuf = Buffer.allocUnsafe(runtimeIds.length * 8);
   for (let i = 0; i < runtimeIds.length; i++) {
     listBuf.writeBigUInt64LE(runtimeIds[i] & U64_MASK, i * 8);
   }
-  return Buffer.concat([header, idBuf, regBuf, countBuf, listBuf]);
+  return encodeCustomPacket(REGISTER_PACKET_ID, Buffer.concat([regBuf, countBuf, listBuf]));
 }
 
 function decodeRegisterPayload(payload) {

@@ -1,5 +1,6 @@
 {
-  "version": "26.60.13001",
-  "leviLaminaVersion": "26.60.13",
-  "revision": 1
+  "version": "26.60.14001-beta2-202612111000",
+  "leviLaminaVersion": "26.60.14",
+  "revision": 1,
+  "prerelease": "beta2-202612111000"
 }

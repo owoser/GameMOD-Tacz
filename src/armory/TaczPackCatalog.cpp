@@ -2,6 +2,7 @@
 #include "armory/PackJson.h"
 #include "core/Logger.h"
 
+#include "ll/api/data/Version.h"
 #include "ll/api/mod/ModManagerRegistry.h"
 
 #include <algorithm>
@@ -19,7 +20,6 @@ using Json = nlohmann::json;
 using TagMap = std::map<std::string, std::vector<std::string>, std::less<>>;
 using Documents = std::map<std::string, Json, std::less<>>;
 using Paths = std::map<std::string, fs::path, std::less<>>;
-constexpr std::string_view kVersion = "1.2.0-beta.1";
 constexpr std::size_t kMaxFiles = 8192;
 constexpr std::uintmax_t kMaxFileBytes = 2 * 1024 * 1024;
 constexpr std::uintmax_t kMaxTotalBytes = 64 * 1024 * 1024;
@@ -139,6 +139,8 @@ struct Source {
     std::vector<Signature> fingerprints;
     std::map<std::string, Paths, std::less<>> resources;
     std::vector<fs::path> metadata;
+    std::set<fs::path> languageFiles;
+    std::map<fs::path, fs::path> localizedRoots;
 };
 
 Source discover(fs::path const& root) {
@@ -165,6 +167,17 @@ Source discover(fs::path const& root) {
         if (entry.is_symlink()) throw std::runtime_error("无法验证链接的枪包目录：" + genericUtf8(pack));
         addFile(metadata);
         source.metadata.push_back(metadata);
+        auto const assets = pack / "assets";
+        if (fs::is_directory(assets) && !fs::is_symlink(assets)) for (auto const& ns : fs::directory_iterator(assets)) {
+            auto const folder = ns.path() / "lang";
+            if (!ns.is_directory() || ns.is_symlink() || !fs::is_directory(folder) || fs::is_symlink(folder)) continue;
+            for (auto const* locale : {"zh_cn.json", "en_us.json"}) {
+                auto const file = folder / locale;
+                if (!fs::is_regular_file(file) || fs::is_symlink(file)) continue;
+                addFile(file);
+                source.languageFiles.insert(file);
+            }
+        }
         auto const data = pack / "data";
         if (!fs::is_directory(data)) continue;
         if (fs::is_symlink(data)) throw std::runtime_error("无法验证链接的枪包数据目录：" + genericUtf8(data));
@@ -192,6 +205,9 @@ Source discover(fs::path const& root) {
                     if (!paths.try_emplace(key, resource.path()).second) {
                         throw std::runtime_error("枪包资源重叠，无法验证生效版本：" + std::string(directory) + '/' + key);
                     }
+                    if (directory == "index/guns" || directory == "index/attachments") {
+                        source.localizedRoots.emplace(resource.path(), pack / "assets" / ns.path().filename() / "lang");
+                    }
                 }
             }
         }
@@ -207,9 +223,11 @@ std::shared_ptr<ll::mod::Mod> taczMod(std::string& outError) {
         outError = "TaCZ 服务端模组尚未启用";
         return {};
     }
+    // The manifest version is already parsed by LeviLamina (numeric SemVer ordering).
+    static ll::data::Version const minimum{"1.2.0-beta.2"};
     auto const& version = mod->getManifest().version;
-    if (!version || version->to_string() != kVersion) {
-        outError = "TaCZ 枪包校验仅支持已核对的 1.2.0-beta.1；请安装匹配版本";
+    if (!version || *version < minimum) {
+        outError = "TaCZ 枪包校验需要 1.2.0-beta.2 或更高版本";
         return {};
     }
     return mod;
@@ -224,6 +242,29 @@ struct RuntimeCache {
     std::string error;
 };
 RuntimeCache& cache() { static RuntimeCache instance; return instance; }
+} // namespace
+
+namespace {
+
+std::string labelFromSlug(std::string_view id) {
+    auto const last = id.find_last_of(":/");
+    if (last != std::string_view::npos) id.remove_prefix(last + 1);
+    std::string name;
+    bool newWord = true;
+    for (char ch : id) {
+        if (ch == '_' || ch == '-' || ch == '.') {
+            if (!name.empty() && name.back() != ' ') name.push_back(' ');
+            newWord = true;
+            continue;
+        }
+        if (newWord && ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+        name.push_back(ch);
+        newWord = false;
+    }
+    if (!name.empty() && name.back() == ' ') name.pop_back();
+    return name.empty() ? std::string(id) : name;
+}
+
 } // namespace
 
 std::optional<std::string> normalizeId(std::string_view text) {
@@ -248,6 +289,28 @@ struct Loader {
                 throw std::runtime_error("枪包元数据无效：" + genericUtf8(metadata));
             }
         }
+        std::map<fs::path, Json> languages;
+        std::uintmax_t languageBytes = 0;
+        for (auto const& path : source.languageFiles) {
+            // Cosmetic data cannot disable an otherwise valid compatibility catalog.
+            try {
+                auto doc = readDocument(path, languageBytes);
+                if (doc.is_object()) languages.emplace(path, std::move(doc));
+            } catch (std::exception const&) {}
+        }
+        auto nameFor = [&](char const* kind, std::string const& id, Json const& index) {
+            auto const key = literalField(index, "name");
+            if (key.empty()) return labelFromSlug(id);
+            auto const& path = source.resources.at(kind).at(id);
+            auto const& localized = source.localizedRoots.at(path);
+            for (auto const* locale : {"zh_cn.json", "en_us.json"}) {
+                auto const lang = languages.find(localized / locale);
+                if (lang == languages.end()) continue;
+                auto const label = literalField(lang->second, key.c_str());
+                if (!label.empty()) return label;
+            }
+            return labelFromSlug(id);
+        };
         auto get = [&](std::string_view directory) {
             Documents docs;
             auto const found = source.resources.find(directory);
@@ -273,7 +336,7 @@ struct Loader {
             if (!slot || data == attachmentData.end() || !data->second.is_object()) continue;
             // TaCZ's raw modifier only uses integer extended_mag_level.
             auto const level = integerField(data->second, "extended_mag_level", 0, -1000000, 1000000);
-            if (level) result->mAttachments.emplace(id, Catalog::Attachment{*slot, std::clamp(*level, 0, 3)});
+            if (level) result->mAttachments.emplace(id, Catalog::Attachment{*slot, std::clamp(*level, 0, 3), nameFor("index/attachments", id, index)});
         }
         auto const adapterData = get("data/slot_adapters");
         for (auto const& [id, index] : get("index/slot_adapters")) {
@@ -288,7 +351,9 @@ struct Loader {
         }
         auto const gunData = get("data/guns");
         for (auto const& [id, index] : get("index/guns")) {
-            if (literalField(index, "type").find_first_not_of(" \t\r\n") == std::string::npos) continue;
+            Gun gun;
+            gun.setIndexedType(literalField(index, "type"));
+            if (gun.gunType.empty()) continue;
             auto const data = gunData.find(normalizeId(literalField(index, "data")).value_or(""));
             if (data == gunData.end() || !data->second.is_object()) continue;
             auto const& doc = data->second;
@@ -305,7 +370,6 @@ struct Loader {
                     if (feed != "magazine" && feed != "manual" && feed != "fuel" && feed != "inventory") continue;
                 }
             }
-            Gun gun;
             gun.ammoId = std::move(*ammo);
             gun.magazineCapacity = *capacity;
             gun.chambersRound = bolt != "open_bolt";
@@ -342,6 +406,7 @@ struct Loader {
                     gun.exclusiveMagazineLevels.emplace(attachment, std::clamp(level, 0, 3));
                 }
             }
+            gun.displayName = nameFor("index/guns", id, index);
             result->mGuns.emplace(id, std::move(gun));
         }
         if (result->mGuns.empty()) throw std::runtime_error("枪包没有可验证的枪械及弹药元数据");
@@ -357,6 +422,25 @@ Gun const* Catalog::gun(std::string_view gunId) const {
 std::optional<AttachmentSlot> Catalog::attachmentSlot(std::string_view attachmentId) const {
     auto const it = mAttachments.find(attachmentId);
     return it == mAttachments.end() ? std::nullopt : std::optional(it->second.slot);
+}
+
+std::string_view Catalog::displayName(std::string_view id, bool attachment) const {
+    if (attachment) {
+        auto const it = mAttachments.find(id);
+        return it == mAttachments.end() ? std::string_view{} : std::string_view(it->second.displayName);
+    }
+    auto const* row = gun(id);
+    return row ? std::string_view(row->displayName) : std::string_view{};
+}
+
+std::string displayNameForId(std::string_view id, bool attachment) {
+    if (id.empty()) return {};
+    std::string error;
+    if (auto const catalog = runtime(error)) {
+        auto const label = catalog->displayName(id, attachment);
+        if (!label.empty()) return std::string(label);
+    }
+    return labelFromSlug(id);
 }
 
 bool Catalog::adapterOffered(std::string_view gunId, AttachmentSlot slot, std::string_view adapterId) const {

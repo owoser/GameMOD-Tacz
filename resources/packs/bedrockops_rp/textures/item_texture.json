@@ -1,0 +1,54 @@
+{
+  "resource_pack_name": "bedrockops_rp",
+  "texture_name": "atlas.items",
+  "texture_data": {
+    "gamemod_lobby_hub": {
+      "textures": "textures/items/gamemod_lobby_hub"
+    },
+    "gamemod_gunsmith_kit": {
+      "textures": "textures/items/gamemod_gunsmith_kit"
+    },
+    "gamemod_armory_shop": {
+      "textures": "textures/items/gamemod_armory_shop"
+    },
+    "gamemod_admin_panel": {
+      "textures": "textures/items/gamemod_admin_panel"
+    },
+    "gamemod_team_selector": {
+      "textures": "textures/items/gamemod_team_selector"
+    },
+    "gamemod_loadout_selector": {
+      "textures": "textures/items/gamemod_loadout_selector"
+    },
+    "gamemod_ready_toggle": {
+      "textures": "textures/items/gamemod_ready_toggle"
+    },
+    "gamemod_host_console": {
+      "textures": "textures/items/gamemod_host_console"
+    },
+    "gamemod_leave_room": {
+      "textures": "textures/items/gamemod_leave_room"
+    },
+    "gamemod_wand_bounds": {
+      "textures": "textures/items/gamemod_wand_bounds"
+    },
+    "gamemod_marker_gather": {
+      "textures": "textures/items/gamemod_marker_gather"
+    },
+    "gamemod_marker_red": {
+      "textures": "textures/items/gamemod_marker_red"
+    },
+    "gamemod_marker_blue": {
+      "textures": "textures/items/gamemod_marker_blue"
+    },
+    "gamemod_marker_objective": {
+      "textures": "textures/items/gamemod_marker_objective"
+    },
+    "gamemod_setup_undo": {
+      "textures": "textures/items/gamemod_setup_undo"
+    },
+    "gamemod_setup_save": {
+      "textures": "textures/items/gamemod_setup_save"
+    }
+  }
+}
