@@ -2,7 +2,7 @@
 
 # 基岩行动 (Bedrock Ops)
 
-**面向 Minecraft 基岩版 LeviLamina + TaCZ-Bedrock 的 Windows x64 双端战术枪战竞技模组。**《基岩行动》简称 **BO**，模组、DLL、仓库和 lip 包统一使用 `BedrockOps`。支持团队死斗（`tdm`，兼容 `td`）、据点争夺（`dom`）、爆破（`snd`）和个人死斗（`ffa`），由服务端裁决玩法、物品与交易，由配套客户端渲染玩家界面及 HUD。
+**面向 Minecraft 基岩版 LeviLamina + TaCZ-Bedrock 的 Windows x64 双端战术枪战竞技模组。**《基岩行动》简称 **BO**，模组与 DLL 使用 `BedrockOps`，GitHub 仓库与 lip 包使用 `owoser/Bedrock-Ops`。支持团队死斗（`tdm`，兼容 `td`）、据点争夺（`dom`）、爆破（`snd`）和个人死斗（`ffa`），由服务端裁决玩法、物品与交易，由配套客户端渲染玩家界面及 HUD。
 
 > **只用于独立枪战竞技服。** 普通玩家首次进服、重连、离房和结算会回到全局大厅、清除临时物品并重发快捷栏；不托管或恢复生存服背包。服务端和玩家必须安装配套版本；未安装配套客户端或协议不兼容不能进服。管理员专用表单不绕过此要求。
 
@@ -22,7 +22,7 @@ StructGenPack（SGPK）`v1.3.0` 已从源码编入服务端，无需额外安装
 
 ## 安装与开服
 
-从 [GitHub Releases](https://github.com/owoser/BedrockOps/releases) 选择同版本的两个发布件。也可以在对应的 `server` / `client` 工作区执行 `lip install github.com/owoser/BedrockOps`；[lip 清单](<lip.toml>)会按工作区侧别选包。服务端须另行安装官方 HologramLib `26.60.8+`，不要只凭 `lip` 报出的包元数据判断其 ABI 版本。
+从 [GitHub Releases](https://github.com/owoser/Bedrock-Ops/releases) 选择同版本的两个发布件。也可以在对应的 `server` / `client` 工作区执行 `lip install github.com/owoser/Bedrock-Ops`；[lip 清单](<lip.toml>)会按工作区侧别选包。服务端须另行安装官方 HologramLib `26.60.8+`，不要只凭 `lip` 报出的包元数据判断其 ABI 版本。
 
 1. **服务端**：将 `BedrockOps-server-v<version>.zip` 解压到 BDS 的 `mods/`，得到 `mods/BedrockOps/manifest.json` 和 `mods/BedrockOps/BedrockOps.dll`。不要多套一层目录。
 2. **客户端**：将 `BedrockOps-client-v<version>.mcmod` 直接导入 LeviLauncher，或在客户端 `lip` 工作区安装对应发行件。`.mcmod` 内的 `manifest.json`、`BedrockOps.dll` 和 `resources/` 在归档根目录平铺，不再套 `BedrockOps/`，勿解压到服务端。

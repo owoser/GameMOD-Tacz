@@ -95,7 +95,7 @@ root = pathlib.Path(sys.argv[1])
 expected_ver = sys.argv[2]
 data = tomllib.loads((root / "lip.toml").read_text(encoding="utf-8"))
 assert data.get("format") == 4, f"expected lip format=4, got {data.get('format')}"
-assert data.get("id") == "github.com/owoser/BedrockOps", f"unexpected lip id: {data.get('id')}"
+assert data.get("id") == "github.com/owoser/Bedrock-Ops", f"unexpected lip id: {data.get('id')}"
 assert data.get("version") == expected_ver, f"lip.toml version '{data.get('version')}' != version.json '{expected_ver}'"
 info = data.get("info", {})
 if "logo" in info:
