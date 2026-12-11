@@ -2,7 +2,7 @@
 
 ## 26.60.14001-beta2-202612111000（当前预发布 · 更名为《基岩行动》Bedrock Ops）
 
-- 项目更名为《基岩行动》（Bedrock Ops，简称 **BO**）。双端模组与 DLL 使用 `BedrockOps`，GitHub 仓库与 lip 包使用 `owoser/Bedrock-Ops`；新仓库与安装地址为 [owoser/Bedrock-Ops](https://github.com/owoser/Bedrock-Ops) 与 `lip install github.com/owoser/Bedrock-Ops`。
+- 项目更名为《基岩行动》（Bedrock Ops，简称 **BO**）。双端模组、DLL、仓库和 lip 包使用 `BedrockOps`；新仓库与安装地址为 [owoser/BedrockOps](https://github.com/owoser/BedrockOps) 与 `lip install github.com/owoser/BedrockOps`。
 - 玩家与管理主命令为 `/bo`，优雅停服为 `/bostop`。16 件功能物品与 15 个双端自定义协议包统一改用 `bedrockops:*`，配套包目录改为 `behavior_packs/bedrockops_bp/` 与 `resource_packs/bedrockops_rp/`。
 - 新品牌素材：[BO 标志](<assets/logo.jpg>)（同时同步生成 256×256 `pack_icon.png` 并接入 `lip.toml` `[info].logo`）、[主视觉横幅](<assets/banner.jpg>)；客户端界面底栏与聊天/日志前缀统一升级为 `BEDROCK OPS` 与 `[基岩行动]`。
 

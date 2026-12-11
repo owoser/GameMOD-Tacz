@@ -3,7 +3,7 @@
 > **文档状态**：基岩行动采用**配套客户端原生 UI + 服务端权威**架构。玩家界面及 HUD 由配套客户端呈现，不提供旧箱子或表单回退；已准入 OP 仍可使用 Bedrock 管理表单。本文保留架构草案、示例和早期里程碑，它们不等同于已发布接口。实际命令与部署以[使用指南](<../README.md>)和下文第 9 节为准；历史测试及更名后的待验项目分别见[验收记录](<VERIFICATION.md>)。
 >
 > - **项目名称**：《基岩行动》（Bedrock Ops，简称 **BO**）；服务端和配套客户端共用模组 ID `BedrockOps` 与 DLL 名 `BedrockOps.dll`。
-> - **GitHub 仓库**：[owoser/Bedrock-Ops](https://github.com/owoser/Bedrock-Ops)；lip 安装标识：`github.com/owoser/Bedrock-Ops`。
+> - **GitHub 仓库**：[owoser/BedrockOps](https://github.com/owoser/BedrockOps)；lip 安装标识：`github.com/owoser/BedrockOps`。
 > - **工作区路径**：`E:\code\LL3\Plugins\Game`
 > - **目标平台**：Minecraft BDS `1.26.60.6` + Windows 客户端 `1.26.60.05` · **LeviLamina `>=26.60.14 <26.61.0`**（含已合入的 `mcapi-requests#393`；已切换至 `LeviLamina 26.60.14` / 预发布系列 `26.60.14001-beta2`） · Windows x64 · C++23 (`clang-cl` + `xmake`)
 
@@ -1380,10 +1380,10 @@ try {
 2. **先查同级 `MCAPI` / `LLAPI` 合法替代**：核对同类的虚函数包装或 LeviLamina 扩展接口（例如见下表 12.2）。
 3. **一次性全量清点本阶段所需缺失符号**：把待编译目标中所有可能触及的 `MCNAPI` 函数一并编出完整 `LNK2019` 清单，统一收集 **MSVC 修饰名（Mangled Name，`?...@@...`）** 与 **所需成员变量的类名**（遵守官方上限：类 + 符号合计 `<= 64` 条），避免零散多次提 Issue。
 4. **按官方模板生成 `LiteLDev/mcapi-requests` Issue 草案**（参考同组织前例：[LiteLDev/mcapi-requests#352](https://github.com/LiteLDev/mcapi-requests/issues/352) 及仓库 `.github/ISSUE_TEMPLATE/request.yaml`）：
-   - **前提检查**：确认公开仓库 `https://github.com/owoser/Bedrock-Ops` 已包含最新 `README.md`。
+   - **前提检查**：确认公开仓库 `https://github.com/owoser/BedrockOps` 已包含最新 `README.md`。
    - **字段规范**：
      - `Title`：`Request symbols for BedrockOps`
-     - `### Mod`：`https://github.com/owoser/Bedrock-Ops`
+     - `### Mod`：`https://github.com/owoser/BedrockOps`
      - `### Platform`：`Server for Windows`（或配套客户端目标缺符号时填写 `Client for Windows`；注：官方下拉枚举固定为 `Server for Windows` / `Client for Windows` / `Client for Android`）
      - `### Justification`：精炼说明模组功能、为什么必须使用这些符号、为何现有 `MCAPI`/`LLAPI` 无法替代、实测 LeviLamina 版本与 `LNK2019` 报错（**严格控制在 200 tokens 以内**）。
      - `### Classes`：仅填需要直接访问成员变量的类名（每行 1 个，无则留空）。
@@ -1397,7 +1397,7 @@ Title: Request symbols for BedrockOps
 
 ### Mod
 
-https://github.com/owoser/Bedrock-Ops
+https://github.com/owoser/BedrockOps
 
 ### Platform
 

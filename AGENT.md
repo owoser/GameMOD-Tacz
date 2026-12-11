@@ -2,7 +2,7 @@
 
 ## 开工前
 
-- 《基岩行动》（Bedrock Ops，简称 **BO**）是面向 Minecraft 基岩版的 Windows x64 双端原生模组；模组与 DLL 使用 `BedrockOps`，GitHub 仓库与 lip 包为 [owoser/Bedrock-Ops](https://github.com/owoser/Bedrock-Ops)。服务端业务代码在 `src/`。先读 [使用说明](README.md)、[技术设计](docs/TECHNICAL_DESIGN.md) 与任务涉及的实现；测试和版本结论以 [验收记录](docs/VERIFICATION.md) 为准。不要将设计草案接口当作运行时契约。
+- 《基岩行动》（Bedrock Ops，简称 **BO**）是面向 Minecraft 基岩版的 Windows x64 双端原生模组；模组、DLL、仓库和 lip 包使用 `BedrockOps`，仓库为 [owoser/BedrockOps](https://github.com/owoser/BedrockOps)。服务端业务代码在 `src/`。先读 [使用说明](README.md)、[技术设计](docs/TECHNICAL_DESIGN.md) 与任务涉及的实现；测试和版本结论以 [验收记录](docs/VERIFICATION.md) 为准。不要将设计草案接口当作运行时契约。
 - 主插件使用 C++23、clang-cl、xmake。[构建配置](xmake.lua) 和 [版本记录](version.json) 已固定使用官方 LeviLamina `26.60.14` SDK（含 `Actor::$lerpMotion` 导出）。[lip.toml](lip.toml) 的目标支持范围为 **LeviLamina `>=26.60.14 <26.61.0`**；运行目标是 BDS `1.26.60.6` 和基岩版客户端 `1.26.60.05`。编译目标、历史测试和本次运行验收不能混为一谈。其他补丁版本或 Android、iOS、主机支持须分别验证。
 - 原生 ABI 只走核实过的公开符号或明确声明的兼容接口。若编译/链接确认功能必需且缺少 MCNAPI 导出，立即停下该开发，汇总 MSVC 修饰符号、所需类、平台和理由，按 [LiteLDev/mcapi-requests #352](https://github.com/LiteLDev/mcapi-requests/issues/352) 提报；不绕过，不使用猜测偏移或伪造导出。常规语法、依赖和工具链错误不按缺符号上报。
 

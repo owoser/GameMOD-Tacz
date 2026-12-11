@@ -1,5 +1,5 @@
 format = 4
-id = "github.com/owoser/Bedrock-Ops"
+id = "github.com/owoser/BedrockOps"
 # LeviLamina 26.60.14 修订 1；预发布后缀为 beta2-<YYYYMMDDHHmm>（beta2 对应 TaCZ beta.2，末尾为构建时间）。
 version = "26.60.14001-beta2-202612111000"
 
@@ -7,7 +7,7 @@ version = "26.60.14001-beta2-202612111000"
 name = "基岩行动 (Bedrock Ops)"
 description = "《基岩行动》（Bedrock Ops）— 面向 Minecraft 基岩版（LeviLamina）与 TaCZ-Bedrock 的双端战术枪战竞技模组（动态模板开房、内置 AI、观战与全配套客户端 UI/HUD）。"
 tags = ["minigame", "equipment", "economy", "utility", "fps", "pvp", "tacz"]
-logo = "https://raw.githubusercontent.com/owoser/Bedrock-Ops/main/assets/logo.jpg"
+logo = "https://raw.githubusercontent.com/owoser/BedrockOps/main/assets/logo.jpg"
 
 # 双端条目均位于默认 variant ""（LeviLamina 自 26.60.8 起不再使用 #client variant），
 # lip 会根据当前工作区的 side（server / client）自动选择对应条目。
